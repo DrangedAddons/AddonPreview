@@ -1,0 +1,5 @@
+cache/
+__pycache__/
+edits/
+state.json
+config.json

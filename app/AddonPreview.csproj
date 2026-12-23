@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>AddonPreview</RootNamespace>
+    <Version>0.2.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Regenerate with tools/make_icon.py -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Product>Addon Preview</Product>
+    <AssemblyTitle>Addon Preview</AssemblyTitle>
+    <Company>DrangedAddons</Company>
+    <Copyright>© 2026 DrangedAddons</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="logo.png" />
+    <Resource Include="app.ico" />
+    <!-- The preview engine and its private Python: run tools/build_payload.py first -->
+    <EmbeddedResource Include="payload.zip" LogicalName="payload.zip" />
+    <!-- Microsoft's WebView2 SDK 1.0.3179.45, signed by Microsoft. The browser itself is part of Windows. -->
+    <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>lib\Microsoft.Web.WebView2.Core.dll</HintPath></Reference>
+    <Reference Include="Microsoft.Web.WebView2.Wpf"><HintPath>lib\Microsoft.Web.WebView2.Wpf.dll</HintPath></Reference>
+  </ItemGroup>
+
+  <!-- dotnet publish -c Release  →  one self-contained AddonPreview.exe that runs without installing .NET -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Compressed: this app is only open while you use it, so the smaller download wins. -->
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <Target Name="NeedsPayload" BeforeTargets="PrepareForBuild" Condition="!Exists('payload.zip')">
+    <Error Text="app\payload.zip is missing. Run: python tools\build_payload.py" />
+  </Target>
+
+</Project>

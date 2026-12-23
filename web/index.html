@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Addon Preview</title>
+<style>
+:root{color-scheme:dark;--bg:#1e1f22;--panel:#26282c;--line:#383a40;--text:#d5d7db;--dim:#8b8f98;--hot:#4aa3ff;--sel:#2f4a68}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:12px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+#app{display:grid;height:100%;grid-template:auto minmax(0,1fr) 5px var(--log,150px)/var(--left,230px) 5px minmax(0,1fr) 5px var(--right,290px)}
+#bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;background:var(--panel);border-bottom:1px solid var(--line)}
+button,select,input{background:#33363c;color:var(--text);border:1px solid #474a52;border-radius:3px;font:inherit;padding:3px 9px}
+button:hover{background:#3e424a}button.on{background:var(--sel);border-color:var(--hot)}
+button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:1px solid var(--hot)}
+.sep{width:1px;height:18px;background:var(--line)}
+.panel{background:var(--panel);overflow:auto;min-width:0;min-height:0}
+.head{position:sticky;top:0;background:var(--panel);padding:5px 8px;color:var(--dim);border-bottom:1px solid var(--line);z-index:1}
+.split{background:var(--line);cursor:col-resize}.split.h{grid-column:1/-1;cursor:row-resize}
+#view{position:relative;min-width:0;min-height:0;overflow:hidden;background:#3a4438}
+canvas{position:absolute;inset:0;width:100%;height:100%;outline-offset:-1px}
+#over{pointer-events:none}
+#status{position:absolute;left:8px;bottom:6px;color:#fff;background:#000a;padding:1px 7px;border-radius:3px;pointer-events:none}
+#fail{position:absolute;inset:0;display:none;place-items:center;padding:30px;background:#000b;white-space:pre-wrap}
+#log{grid-column:1/-1;display:flex;flex-direction:column;overflow:hidden}
+#tabs{display:flex;gap:4px;padding:4px 8px;border-bottom:1px solid var(--line)}
+#lines{overflow:auto;flex:1;padding:4px 8px;font:12px/1.45 Consolas,monospace;white-space:pre-wrap;user-select:text}
+#lines .error{color:#ff8f87}#lines .n{color:var(--dim)}
+.row{display:flex;gap:6px;padding:1px 8px;white-space:nowrap;cursor:default}
+.row:hover{background:#30333a}.row.sel{background:var(--sel)}.row.off{color:#70747c}
+.row i{font-style:normal;color:var(--dim)}.row b{font-weight:400;width:9px;cursor:pointer;color:var(--dim)}
+table{border-collapse:collapse;width:100%}td{padding:2px 8px;vertical-align:top;border-bottom:1px solid #2e3035;overflow-wrap:anywhere;user-select:text}td:first-child{color:var(--dim);white-space:nowrap}
+button:disabled{color:#6d717a;background:#2a2c31;border-color:#383a40}
+#slash{width:150px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:18px 20px;width:430px}dialog::backdrop{background:#0009}
+dialog h1{font-size:15px;font-weight:600;margin:0 0 12px}dialog label{display:grid;grid-template-columns:90px 1fr;align-items:center;margin:7px 0}dialog label>span{display:flex;gap:6px;align-items:center}dialog span input{width:80px}
+#serror{color:#ff8f87;min-height:1.4em;margin:8px 0}dialog .acts{justify-content:flex-end;padding:0}
+#saving{width:min(860px,92vw)}#slist{max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:4px}#slist:empty{display:none}
+dialog .item{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 6px;margin:0;padding:8px 10px;border-bottom:1px solid var(--line);align-items:start}.item:last-child{border:0}
+.item input{margin:2px 0 0}.item b{font-weight:600}.item .warn{color:#f0b64e}.item.no{color:var(--dim)}
+.code{font:12px/1.45 Consolas,monospace;margin-top:5px;overflow-x:auto;white-space:pre;user-select:text}.code .at{color:var(--dim)}.code .del{background:#4a2528;color:#ffc9c5}.code .add{background:#1f3d2b;color:#bff0cd}.code div{width:max-content;min-width:100%;padding:0 5px}
+.n{color:var(--dim)}#snote{margin:10px 0 4px}#sfail{color:#ff8f87;margin:4px 0 8px}#sfail:empty{display:none}
+.hint{padding:8px;color:var(--dim)}
+.crumbs{display:flex;flex-wrap:wrap;gap:3px;padding:6px 8px}.crumbs button{padding:1px 6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scope{display:flex;gap:6px;align-items:center;padding:4px 8px 8px}
+.sec{padding:7px 8px 3px;color:var(--dim);border-top:1px solid var(--line);overflow-wrap:anywhere}
+.group{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;padding:0 8px 8px}
+.field{display:flex;gap:5px;align-items:center;min-width:0}.field>span{color:var(--dim);flex:0 0 auto}
+.field input[type=number],.field select,.field textarea{min-width:0;flex:1;width:40px;padding:2px 5px}
+.field.text,.field.colour,.field.font,.field.outline,.field.align,.field.percent,.field.check{grid-column:1/-1}.field.text>span,.field.colour>span,.field.font>span,.field.outline>span,.field.align>span,.field.percent>span,.field.check>span,.field.number:only-child>span{width:72px}
+.field textarea{background:#33363c;color:var(--text);border:1px solid #474a52;border-radius:3px;font:inherit;resize:vertical}
+.field input[type=color]{width:44px;height:23px;padding:1px;flex:none}
+.reset{border:0;background:none;padding:0 4px;color:var(--hot)}.field .reset{visibility:hidden}.field.edited .reset{visibility:visible}.field.edited>span{color:var(--hot)}
+details{border-top:1px solid var(--line)}summary{padding:6px 8px;color:var(--dim)}
+.acts{display:flex;gap:6px;padding-bottom:6px;font-family:"Segoe UI",sans-serif}.change{padding:2px 0}.sub{padding-left:18px}.link{border:0;background:none;padding:0;color:var(--hot);font:inherit}.link:disabled{background:none;color:var(--dim)}
+</style></head><body><div id="app">
+<div id="bar">
+ <select id="addon" title="Addon"></select>
+ <select id="look" title="Look"><option value="default">Default look</option><option value="eui">EllesmereUI look</option><option value="forever">Forever look</option><option value="blizzard">Blizzard look</option><option value="classic">Classic look</option><option value="none">No EllesmereUI</option></select>
+ <span class="sep"></span><span id="cmds" style="display:contents"></span><input id="slash" placeholder="/command" list="slashes" aria-label="Slash command"><datalist id="slashes"></datalist>
+ <span class="sep"></span><button id="use" class="on" title="Clicks go to the addon">Use</button><button id="edit" title="Clicks select a piece of the window to move, resize or change (F2)">Edit</button>
+ <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button><button id="redo" title="Redo (Ctrl+Y)" disabled>Redo</button><button id="orig" title="Show the window without your changes" disabled>Original</button>
+ <button id="save" title="Write your changes into the addon (Ctrl+S). Shows the lines first." disabled>Save...</button>
+ <span class="sep"></span><button id="fit">Fit</button><button id="z1" title="One game pixel per screen pixel">1:1</button><button id="z2">2x</button>
+ <select id="back" title="Backdrop"><option value="#3a4438">Grass</option><option value="#17181b">Dark</option><option value="#8d949c">Snow</option><option value="#6b5a43">Desert</option></select>
+ <span class="sep"></span><button id="reload" title="Load the addon again">Reload</button><button id="gear" title="Game folder, character, screen and UI scale">App settings</button><button id="update" hidden></button>
+</div>
+<div class="panel" id="left"><div class="head">Frames</div><div id="tree"></div></div><div class="split" data-v="left"></div>
+<div id="view"><canvas id="gl" tabindex="0" aria-label="Addon window preview"></canvas><canvas id="over"></canvas><div id="status"></div><div id="fail"></div></div>
+<div class="split" data-v="right"></div><div class="panel" id="right"><div class="head">Properties</div><div id="props"></div></div>
+<div class="split h" data-v="log"></div>
+<div class="panel" id="log"><div id="tabs"></div><div id="lines"></div></div>
+</div>
+<dialog id="settings"><form method="dialog">
+ <h1>App settings</h1>
+ <label>Game folder<input name="game_dir" spellcheck="false"></label>
+ <label>Account<select name="account"></select></label>
+ <label>Character<select name="character"></select></label>
+ <label>Class<select name="class"></select></label>
+ <label>Screen<span><input name="w" type="number" aria-label="Screen width"> x <input name="h" type="number" aria-label="Screen height"></span></label>
+ <label>UI scale<input name="scale" type="number" step="any"></label>
+ <p id="serror"></p>
+ <div class="acts"><button type="submit" class="on">Save</button><button type="button" id="scancel">Cancel</button></div>
+</form></dialog>
+<dialog id="saving"><h1></h1><div id="slist"></div><p id="snote" class="n"></p><p id="sfail" role="alert"></p>
+ <div class="acts"><button id="swrite" class="on">Save</button><button id="sclose">Cancel</button></div>
+</dialog><script src="app.js"></script></body></html>
