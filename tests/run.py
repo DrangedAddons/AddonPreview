@@ -1,6 +1,6 @@
 """Drives addons through the real input path, without a browser. Reads game files only.
     python tests/run.py            everything, in parallel
-    python tests/run.py input      one part: input, reload, edit, lua, save:<addon>, look:<name>, open:<addon>, with:<addon>+<what it's shown with>
+    python tests/run.py input      one part: input, reload, edit, lua, save:<addon>, look:<name>, open:<addon>, with:<addon>+<what it's shown with>, trade, window:<addon>[+@<window>]
 (save: takes a + part too, and save:, open: and with: take another version in front, such as open:wow_anniversary/Attune)"""
 import json
 import os
@@ -15,6 +15,9 @@ ADDONS = ["LootLedger", "CraftRoute", "CrateCost", "OST", "QuestGold", "Launchpa
 WITH = ["DailyReals", "AttuneTier05", "CrateCost+@AuctionHouse", "GroupHost+@GroupFinder", "GearList+@Mail", "QuestGold+@WorldMap", "WebbyFrames+@group:5"]
 
 OTHERS = ["open:wow_anniversary/Attune", "with:wow_anniversary/Attune+@Mail", "with:wow_classic_era/Auctionator+@AuctionHouse", "open:wow/MountChores", "with:wow/MountChores+@WorldMap", "save:wow/MountChores"]
+# The game's own windows, with something each must show. Forever's addon is one that adds to the profession window.
+WINDOWS = {"Professions": "Leatherworking", "Character": "Strength:|Stamina:", "Bags": "67", "Bank": "Bank|Item Slots", "Merchant": "Major Mana Potion", "Trainer": "Train", "Gossip": "Sharp Teeth", "Quest": "Rewards", "Trade": "Runecloth", "Friends": "Marwyette", "Macros": "New"}
+HOSTS = {"wowf": "CraftRoute", "wow": "MountChores", "wow_classic_era": "Auctionator", "wow_anniversary": "Attune"}
 version = "wowf"        # Forever, whichever version you have open
 
 
@@ -433,6 +436,32 @@ def test_with(addon):
     return mine, others
 
 
+def test_window(addon):
+    """Each of the game's own windows opens clean and answers to a click on what it shows."""
+    addon, _, only = addon.partition("+@")
+    bad = []
+    for name in [only] if only else WINDOWS:
+        d = Driver(addon, extras=["@" + name])
+        before = len(d.errors())        # the addon's own troubles are for the open: tests
+        d.go(["slash", "/window " + name], ticks=8)
+        want = next((t for t in WINDOWS[name].split("|") if any(x.startswith(t) for x in d.texts())), None)
+        drawn = len(d.scene)
+        if want:
+            d.click(want)
+        problem = (d.s.window_errors + d.errors()[before:] + ([] if want else ["shows only %s" % d.texts()[:30]]) + ([] if drawn > 35 else ["only %d things drawn" % drawn]))[:1]
+        bad += ["%s: %s" % (name, m) for m in problem]
+        print("  ", name, drawn, "drawn")
+    assert not bad, "\n".join(m[:300] for m in bad)
+
+
+def test_trade():
+    """The profession window with an addon's own tab in it, the profession picked by hand."""
+    d = Driver("CraftRoute", extras=["@Professions", "@trade:164"])
+    d.go(["slash", "/window Professions"], ticks=8)
+    assert not d.errors() and not d.s.window_errors, (d.errors() + d.s.window_errors)[0]
+    assert any("Blacksmithing" in t for t in d.texts()), d.texts()[:30]
+
+
 def main():
     global version
     if len(sys.argv) > 1:
@@ -449,6 +478,10 @@ def main():
             test_lua()
         elif kind == "save":
             test_save(arg)
+        elif kind == "window":
+            test_window(arg)
+        elif kind == "trade":
+            test_trade()
         elif kind == "with":
             test_with(arg)
         elif kind == "look":
@@ -458,7 +491,7 @@ def main():
         else:
             sys.exit("no test called " + sys.argv[1])
         return
-    names = ["input", "reload", "edit", "lua"] + ["save:" + a for a in SAVES] + ["with:" + a for a in WITH] + ["look:" + k for k in LOOKS] + ["open:" + a for a in ADDONS] + [p for p in OTHERS if installed(p)]
+    names = ["input", "reload", "edit", "lua", "trade"] + [p for p in ("window:%s/%s" % h for h in HOSTS.items()) if installed(p)] + ["save:" + a for a in SAVES] + ["with:" + a for a in WITH] + ["look:" + k for k in LOOKS] + ["open:" + a for a in ADDONS] + [p for p in OTHERS if installed(p)]
     failed = 0
     from concurrent.futures import ThreadPoolExecutor
     from assets import Assets

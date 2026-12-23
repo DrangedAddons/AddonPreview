@@ -195,6 +195,8 @@ local function Rect(s)
         if not pl then return nil end
         L, T = pl + sx, pt + sy
     else
+        -- Two anchors that disagree on an edge: the upper one places a side, the left one a top or bottom, whichever came first.
+        local bl, br, bt, bb = -2, -2, -2, -2
         for i = 1, #s.points do
             local p = s.points[i]
             local rel = p.rel or s.parent or E.root
@@ -204,8 +206,8 @@ local function Rect(s)
                 local x = (rx < 0 and rl or rx > 0 and rr or (rl + rr) / 2) + (p.x + (p.dx or 0)) * es
                 local y = (ry > 0 and rt or ry < 0 and rb or (rt + rb) / 2) + (p.y + (p.dy or 0)) * es
                 local px, py = XSIDE[p.point], YSIDE[p.point]
-                if px < 0 then L = x elseif px > 0 then R = x elseif py == 0 or not CX then CX = x end
-                if py > 0 then T = y elseif py < 0 then B = y elseif px == 0 or not CY then CY = y end
+                if px < 0 then if py >= bl then L, bl = x, py end elseif px > 0 then if py >= br then R, br = x, py end elseif py == 0 or not CX then CX = x end
+                if py > 0 then if -px >= bt then T, bt = y, -px end elseif py < 0 then if -px >= bb then B, bb = y, -px end elseif px == 0 or not CY then CY = y end
             end
         end
         s.rv = E.version
@@ -1106,8 +1108,8 @@ function Button.SetEnabled(o, on)
     ButtonFont(s); Paint()
     Fire(s, off and "OnDisable" or "OnEnable")
 end
-function Button.Enable(o) o:SetEnabled(true) end
-function Button.Disable(o) o:SetEnabled(false) end
+function Button.Enable(o) Button.SetEnabled(o, true) end
+function Button.Disable(o) Button.SetEnabled(o, false) end
 function Button.IsEnabled(o) return not o[0].disabled end
 function Button.SetButtonState(o, state, lock) o[0].pushed = state == "PUSHED" or nil; o[0].pushLock = lock; Paint() end
 function Button.GetButtonState(o) local s = o[0]; return s.disabled and "DISABLED" or s.pushed and "PUSHED" or "NORMAL" end
@@ -1215,7 +1217,7 @@ function EditBox.SetCountInvisibleLetters() end
 function EditBox.SetBlinkSpeed() end
 function EditBox.Enable(o) o[0].disabled = nil end
 function EditBox.Disable(o) o[0].disabled = true; o:ClearFocus() end
-function EditBox.SetEnabled(o, on) if on then o:Enable() else o:Disable() end end
+function EditBox.SetEnabled(o, on) if on then EditBox.Enable(o) else EditBox.Disable(o) end end      -- some of Blizzard's put their own Enable on top
 function EditBox.IsEnabled(o) return not o[0].disabled end
 function EditBox.GetFontString(o) return EditText(o[0]).o end
 function E.TypeInto(s, t, user)
@@ -1274,7 +1276,7 @@ function Slider.GetThumbTexture(o) return o[0].thumb and o[0].thumb.o end
 function Slider.IsDraggingThumb(o) return E.sliding == o[0] end
 function Slider.Enable(o) o[0].disabled = nil; Fire(o[0], "OnEnable") end
 function Slider.Disable(o) o[0].disabled = true; Fire(o[0], "OnDisable") end
-function Slider.SetEnabled(o, on) if on then o:Enable() else o:Disable() end end
+function Slider.SetEnabled(o, on) if on then Slider.Enable(o) else Slider.Disable(o) end end
 function Slider.IsEnabled(o) return not o[0].disabled end
 -- The thumb sits along the track at the value; its size is its own.
 function E.PlaceThumb(s)
@@ -1662,3 +1664,5 @@ function CreateFrame(kind, name, parent, template, id)
 end
 E.New, E.SetShown, E.Layout, E.Paint, E.STRATA = New, SetShown, Layout, Paint, STRATA
 function E.IsObject(v) return type(v) == "table" and type(rawget(v, 0)) == "table" and rawget(v, 0).o == v end
+
+for _, n in ipairs({ "Frame", "Button", "EditBox", "FontString", "Texture" }) do _G["Get" .. n .. "Metatable"] = function() return classes[n].meta end end

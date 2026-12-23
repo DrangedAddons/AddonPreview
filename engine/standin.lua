@@ -5,6 +5,7 @@
 local HOST, E = HOST, ENGINE
 local S = {}
 E.standin = S
+S.windows, S.trade = PROFILE.windows, PROFILE.trade      -- the game's windows that were picked, and your profession
 local floor, tinsert = math.floor, table.insert
 local function Hash(n, m) return ((n * 7919 + 104729) * 31 + n % 97 * 1013) % m end
 local function Later(sec, event, ...) local a, n = { ... }, select("#", ...); C_Timer.After(sec, function() E.FireEvent(event, unpack(a, 1, n)) end) end
@@ -58,6 +59,10 @@ function E.KnownGlobals()
     for n in ("IsMounted MuteSoundFile UnmuteSoundFile BNSendGameData BNSendWhisper CombatLogGetCurrentEventInfo IsMouselooking MouselookStop GetCameraZoom IsEncounterInProgress GetShapeshiftForm"):gmatch("%S+") do
         if rawget(_G, n) == nil and not HOST.known(n) then rawset(_G, n, Nothing(n, n)) end
     end
+    -- No gamepad is plugged in: everything about one does nothing.
+    local quiet = { __index = function() return nop end }
+    GamepadMode = setmetatable(rawget(_G, "GamepadMode") or {}, quiet)
+    GamepadMode.CreateBindingGroup = function() return setmetatable({}, quiet) end
     local compartment = rawget(_G, "AddonCompartmentFrame")
     if compartment and not compartment.RegisterAddon then compartment.RegisterAddon = function() end end
     local old = getmetatable(_G)
@@ -76,7 +81,8 @@ function E.KnownGlobals()
             end
             if E.Fetch("table", k) then return rawget(t, k) end
             -- A window of a part that isn't loaded: hidden, with the functions its code gives it.
-            local frame = not E.muted and (E.tracing or E.inWindows) and HOST.definer("frame", k)
+            -- One this app could have loaded is missing the way it is in the game, where the code that asks is Blizzard's.
+            local frame = not E.muted and not (next(S.windows) and E.windowFrames[k]) and (E.tracing or E.inWindows) and HOST.definer("frame", k)
             if frame then
                 local kind, mixins = frame:match("^(%w+) ?(.*)$")
                 local ok, f = pcall(CreateFrame, kind, k, UIParent)
@@ -114,6 +120,7 @@ end
 
 function E.Standins()
     FillSpaces()
+    E.Trades()
     if C_UIFileAsset then C_UIFileAsset.IsKnownFile = function(f) return HOST.hasfile(f) end end
     local P, pl, Item = E.P, E.P.player, E.Item
     local size = P.group or 0       -- how many are in your group, you included; 0 for alone
@@ -125,6 +132,7 @@ function E.Standins()
         if type(u) ~= "string" then return nil end
         u = u:lower()
         if u == "player" or u == pl.name:lower() or size > 5 and u == "raid1" then return me end
+        if u == "npc" then return S.npc end      -- whoever the game's window is talking to
         if size == 0 then return nil end
         local n = tonumber(u:match("^party(%d)$"))
         if n then return n < math.min(size, 5) and n > 0 and S.Player(n) or nil end
@@ -193,7 +201,7 @@ function E.Standins()
     C_FriendList.GetFriendInfoByIndex = function(i)
         if i < 1 or i > friends then return end
         local w = S.Player(i + 50)
-        return { name = w.name, level = w.level, className = w.className, area = w.zone, connected = w.online, guid = w.guid, notes = "", mobile = false, afk = false, dnd = false }
+        return { name = w.name, level = w.level, className = w.className, area = w.zone, connected = w.online, guid = w.guid, notes = "", rafLinkType = 0, mobile = false, afk = false, dnd = false }
     end
     local who = 0
     C_FriendList.SendWho = function() who = 24; Later(0.2, "WHO_LIST_UPDATE") end

@@ -7,6 +7,7 @@ local floor, tinsert = math.floor, table.insert
 -- Lua the client adds ---------------------------------------------------
 local fmt = string.format
 local function Format(f, ...)
+    if type(f) == "string" and f:find("F", 1, true) then f = f:gsub("(%%[%d%.%$%-+ #]*)F", "%1f") end
     if type(f) == "string" and f:find("%%%d+%$") then       -- "%2$s %1$s"
         local args, order = { ... }, {}
         f = f:gsub("%%(%d+)%$", function(n) order[#order + 1] = args[tonumber(n)] or ""; return "%" end)
@@ -231,6 +232,7 @@ end
 
 function E.LoadDocs(files)
     local docs = {}
+    NUM_BAG_SLOTS, NUM_REAGENTBAG_SLOTS = 4, E.reagentBags or 0      -- the client's own, which its list of constants reads
     -- Enums refer to each other across files: read once to collect them, then again with real values.
     local auto = {}
     auto.__index = function(t, k) local v = setmetatable({}, auto); rawset(t, k, v); return v end
@@ -291,6 +293,8 @@ function E.LoadDocs(files)
         if depth > 0 then return end
         setmetatable(Enum, nil); setmetatable(Constants, nil)
         for k, t in pairs(E.fakeEnums) do setmetatable(t[k], nil) end
+        -- Undocumented, but in every client, and Blizzard's windows ask about them as they open.
+        for _, k in ipairs({ "GameRule", "GameMode" }) do Enum[k] = setmetatable(rawget(Enum, k) or {}, filler) end
     end
     local methods = {}
     E.knownEvents = {}
@@ -325,6 +329,8 @@ do
     for i, n in ipairs(HOST.names("const")) do _G[n] = i end
     for i, n in ipairs({ "CLASSIC", "BURNING_CRUSADE", "WRATH_OF_THE_LICH_KING", "CATACLYSM", "MISTS_OF_PANDARIA", "WARLORDS_OF_DRAENOR", "LEGION",
         "BATTLE_FOR_AZEROTH", "SHADOWLANDS", "DRAGONFLIGHT", "WAR_WITHIN", "MIDNIGHT" }) do _G["LE_EXPANSION_" .. n] = i - 1 end
+    for i, n in ipairs({ "STRENGTH", "AGILITY", "STAMINA", "INTELLECT", "SPIRIT" }) do _G["LE_UNIT_STAT_" .. n] = i end
+    E.reagentBags = PROFILE.expansion > 8 and 1 or 0
     LE_EXPANSION_LEVEL_CURRENT, LE_EXPANSION_LEVEL_PREVIOUS = PROFILE.expansion, math.max(0, PROFILE.expansion - 1)
     for i, n in ipairs({ "POOR", "COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "ARTIFACT", "HEIRLOOM", "WOW_TOKEN" }) do
         if _G["LE_ITEM_QUALITY_" .. n] then _G["LE_ITEM_QUALITY_" .. n] = i - 1 end
@@ -586,9 +592,11 @@ function E.GameState()
             Finger0Slot = 11, Finger1Slot = 12, Trinket0Slot = 13, Trinket1Slot = 14, BackSlot = 15, MainHandSlot = 16, SecondaryHandSlot = 17, RangedSlot = 18, TabardSlot = 19 }
         return s[n] or 0, 136528
     end
+    if C_PaperDollInfo then C_PaperDollInfo.GetInventorySlotInfo = GetInventorySlotInfo end
     local C = C_Container
-    local function BagItem(bag, slot) return P.bags[bag * 16 + slot] end
-    C.GetContainerNumSlots = function(bag) return bag >= 0 and bag <= 4 and 16 or 0 end
+    -- P.bankBag is the bank's own number while its window is one of those shown.
+    local function BagItem(bag, slot) if bag == P.bankBag then return P.bank[slot] end return P.bags[bag * 16 + slot] end
+    C.GetContainerNumSlots = function(bag) return bag == P.bankBag and 24 or bag >= 0 and bag <= 4 and 16 or 0 end
     C.GetContainerNumFreeSlots = function() return 4, 0 end
     C.GetContainerItemID = function(b, s) local x = BagItem(b, s); return x and x.id end
     C.GetContainerItemLink = function(b, s) local x = BagItem(b, s); return x and LinkOf(x) or nil end
@@ -643,7 +651,7 @@ function E.GameState()
     TT.SetBagItem = function(o, b, s) local x = BagItem(b, s); if x then return TT.SetItemByID(o, x.id) end end
     TT.SetSpellByID = function(o, id)
         o:ClearLines()
-        local name = P.spells[id]
+        local name = P.spells[id] or HOST.spell(id)
         if not name then return end
         return Fill(o, { type = Enum.TooltipDataType.Spell, id = id, lines = { { type = 0, leftText = name },
             { type = 0, leftText = "(spell text isn't simulated)", leftColor = { r = 0.5, g = 0.5, b = 0.5 } } } })
@@ -651,9 +659,20 @@ function E.GameState()
     C_TooltipInfo = C_TooltipInfo or {}
     C_TooltipInfo.GetItemByID = function(id) local i = Item(id); return i and { type = 0, id = id, lines = ItemLines(i) } or nil end
 
+    -- What a slot of one of the game's windows holds: E.tips[method](...) gives the item, or a spell as its second answer.
+    E.tips = {}
+    local TIPS = { "SetRecipeResultItem", "SetRecipeReagentItem", "SetTradeSkillItem", "SetCraftItem", "SetCraftSpell", "SetMerchantItem", "SetTrainerService", "SetQuestItem", "SetTradePlayerItem", "SetTradeTargetItem" }
+    for _, n in ipairs(TIPS) do
+        TT[n] = function(o, ...)
+            local item, spell = nil, nil
+            if E.tips[n] then item, spell = E.tips[n](...) end
+            if item then return TT.SetItemByID(o, item) elseif spell then return TT.SetSpellByID(o, spell) end
+        end
+    end
     -- Blizzard's data mixin would shadow these with lookups that need the server.
     for _, mixin in ipairs({ TooltipDataHandlerMixin or {}, GameTooltipDataMixin or {} }) do
         for _, n in ipairs({ "SetItemByID", "SetHyperlink", "SetInventoryItem", "SetBagItem", "SetSpellByID" }) do mixin[n] = nil end
+        for _, n in ipairs(TIPS) do mixin[n] = nil end
     end
     function CreateFontFamily(name, members)
         local pick = members[1]
@@ -706,6 +725,11 @@ function E.GameState()
     function DEFAULT_CHAT_FRAME:AddMessage(t) HOST.log("chat", tostring(t)) end
     SELECTED_CHAT_FRAME = DEFAULT_CHAT_FRAME
     UIErrorsFrame = CreateFrame("Frame", "UIErrorsFrame", UIParent)
+    -- From Blizzard_UIParent, which isn't loaded: the classic tooltip and window placing count with these.
+    TOOLTIP_UPDATE_TIME = TOOLTIP_UPDATE_TIME or 0.2
+    for k, v in pairs({ DEFAULT_FRAME_WIDTH = 384, TOP_OFFSET = -116, LEFT_OFFSET = 16, CENTER_OFFSET = 384, RIGHT_OFFSET = 768, RIGHT_OFFSET_BUFFER = 80, PANEl_SPACING_X = 32 }) do
+        if UIParent:GetAttribute(k) == nil then UIParent:SetAttribute(k, v) end
+    end
     UIErrorsFrame[0].shown = false
     function UIErrorsFrame:AddMessage(t) HOST.log("chat", "[screen] " .. tostring(t)) end
     NUM_CHAT_WINDOWS = 1
@@ -717,6 +741,7 @@ function E.GameState()
     Settings.RegisterCanvasLayoutSubcategory = function(_, panel, name) return Settings.RegisterCanvasLayoutCategory(panel, name) end
     Settings.RegisterVerticalLayoutCategory = function(name) return Settings.RegisterCanvasLayoutCategory(CreateFrame("Frame"), name) end
     Settings.RegisterAddOnCategory = function() end
+    for _, n in ipairs({ "SetOnValueChangedCallback", "NotifyUpdate" }) do Settings[n] = Settings[n] or function() end end
     Settings.GetCategory = function(id) return cats[id] end
     Settings.OpenToCategory = function(id) HOST.log("chat", "[options page] " .. tostring(id)) end
 end

@@ -546,11 +546,13 @@ function withMenu() {
   const part = (title, rows) => rows.length ? [el('h2', { textContent: title }), ...rows] : [];
   const group = el('select', { ariaLabel: 'Players around you', onchange: e => put(w.chosen.filter(x => x.startsWith('@group:')), e.target.value ? [e.target.value] : []) },
     ...[['', 'Alone'], ['@group:5', 'Party of 5'], ['@group:20', 'Raid of 20'], ['@group:40', 'Raid of 40']].map(([v, t]) => el('option', { value: v, textContent: t, selected: v ? has(v) : false })));
+  const mine = el('select', { ariaLabel: 'Your professions', onchange: e => put(w.chosen.filter(x => x.startsWith('@trade:')), e.target.value ? [e.target.value] : []) },
+    ...[['', 'Whatever suits your class'], ...w.professions].map(([v, t]) => el('option', { value: v, textContent: t, selected: v ? has(v) : false })));
   const listed = [info.addon, ...w.needs, ...w.works, ...others];
   const more = el('select', { ariaLabel: 'Another addon', onchange: e => e.target.value && put([], [e.target.value]) }, el('option', { value: '', textContent: 'Another addon...' }),
     ...info.addons.filter(a => !listed.includes(a)).map(a => el('option', { value: a, textContent: a })));
   menu.replaceChildren(...part('Required by ' + info.addon, w.needs.map(a => box(a, a, 'always on', true))), ...part("The game's windows", w.windows.map(x => box(x.id, x.label, x.uses ? 'used by this addon' : ''))),
-    ...part('Addons it works with', [...w.works, ...others].map(a => box(a, a))), more, ...part('Players around you', [group]));
+    ...part('Addons it works with', [...w.works, ...others].map(a => box(a, a))), more, ...part('Your main profession', [mine]), ...part('Players around you', [group]));
   const n = w.needs.length + w.chosen.length;
   $('with').textContent = n ? 'Show with (' + n + ')' : 'Show with'; $('dim').hidden = !n; $('dim').classList.toggle('on', w.dim);
 }

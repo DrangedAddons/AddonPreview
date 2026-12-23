@@ -26,6 +26,7 @@ function E.OpenWindow(name)
     E.gameWindows[f[0]] = true
     if f:IsShown() then f:Hide() return end
     if f:GetNumPoints() == 0 then f:SetPoint("CENTER") end
+    if w.open then return E.Call(w.open, f) end
     local talk = w.talk and S.talks[Enum.PlayerInteractionType[w.talk]]
     if talk and talk.showFunc then E.Call(talk.showFunc) end
     f:Show()
@@ -37,7 +38,24 @@ E.windows.AuctionHouse = { frame = "AuctionHouseFrame", addon = "Blizzard_Auctio
 if PROFILE.classic then      -- the window before the one retail has now
     E.windows.AuctionHouse = { frame = "AuctionFrame", addon = "Blizzard_AuctionUI", event = "AUCTION_HOUSE_SHOW", shown = function() QueryAuctionItems("", 0, 0, 0) end }
 end
+E.windows.Professions = { frame = "ProfessionsFrame", addon = "Blizzard_Professions", open = function() S.OpenTrade(S.MainTrade()) end }
+E.windows.Character = { frame = "CharacterFrame", open = function(f) if f.UpdateTabLayout then f:UpdateTabLayout() end if ToggleCharacter and not f:IsShown() then ToggleCharacter("PaperDollFrame") end if not f:IsShown() then f:Show() end end }
+E.windows.Bags = { frame = "ContainerFrameCombinedBags", addon = "Blizzard_TokenUI", open = function() OpenAllBags() end }
+E.windows.Bank = { frame = "BankFrame", talk = "Banker", event = "BANKFRAME_OPENED" }
+E.windows.Merchant = { frame = "MerchantFrame", talk = "Merchant", event = "MERCHANT_SHOW" }
+E.windows.Trainer = { frame = "ClassTrainerFrame", addon = "Blizzard_TrainerUI", talk = "Trainer", event = "TRAINER_SHOW" }
+E.windows.Gossip = { frame = "GossipFrame", talk = "Gossip", event = "GOSSIP_SHOW" }
+E.windows.Quest = { frame = "QuestFrame", event = "QUEST_DETAIL" }
+E.windows.Trade = { frame = "TradeFrame", event = "TRADE_SHOW" }
+E.windows.Friends = { frame = "FriendsFrame", addon = "Blizzard_FriendsFrame" }
+E.windows.Macros = { frame = "MacroFrame", addon = "Blizzard_MacroUI" }
+if PROFILE.classic then
+    E.windows.Professions = { frame = "TradeSkillFrame", addon = "Blizzard_TradeSkillUI", open = E.windows.Professions.open }
+    E.windows.Bags = { frame = "ContainerFrame1", open = function() OpenAllBags() end }
+end
 E.windows.Mail = { frame = "MailFrame", addon = "Blizzard_MailFrame", talk = "MailInfo", event = "MAIL_SHOW", shown = function() CheckInbox() end }
 E.windows.GroupFinder = { frame = "LFGParentFrame", addon = "Blizzard_GroupFinder_VanillaStyle",
     shown = function() LFGParentFrameTab2_OnClick(); LFGBrowseFrame.CategoryDropdown:SetValue(285); LFGBrowse_DoSearch() end }
+E.windowFrames = {}
 E.windows.WorldMap = { frame = "WorldMapFrame", addon = "Blizzard_WorldMap" }
+for _, w in pairs(E.windows) do if w.addon then E.windowFrames[w.frame] = true end end      -- the rest are there from the start

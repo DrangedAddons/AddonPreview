@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- **Show with** has eleven more of the game's own windows: Professions, Character, Bags, Bank, Merchant, Trainer, Talking to an NPC, Quest, Trade, Friends and Macros. They work on every version of the game.
+- The profession window lists that version's real recipes, with their reagents, skill levels and icons. CraftRoute's own tab shows up in it.
+- Pick your main profession under Show with. Left alone, it follows your class.
+- The character window shows gear and stats, and bags and bank are filled, all made up from the game's own items when your character has none.
+- Frames made from a template keep the template's parent, and a frame whose anchors disagree is placed as in the game.
+
 ## 0.4.0
 
 - Pick the version of the game beside the addon list: Forever, Retail, Classic, Classic Era or Anniversary. It lists what's in your World of Warcraft folder, and a version with no game installed is greyed out.

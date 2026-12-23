@@ -5,6 +5,7 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 
 import lupa.lua51 as lua
 
@@ -12,6 +13,7 @@ from assets import DATA, HERE
 from textlayout import TextLayout
 from windows import windows
 import standin
+import trades
 
 ENGINE = os.path.join(HERE, "engine")
 BLIZZ_ADDONS = ["Blizzard_ProjectConstants", "Blizzard_SharedXMLBase", "Blizzard_Colors", "Blizzard_Fonts_Shared", "Blizzard_Menu",
@@ -95,7 +97,9 @@ class Session:
         self.known_windows = windows(assets.game)
         self.windows = [x[1:] for x in extras if x[:1] == "@" and x[1:] in self.known_windows]       # the game's own, by the names in windows.py
         self.group = next((int(x[7:]) for x in extras if re.match(r"@group:\d+$", x)), 0)       # stand-in players around you
+        self.trade = next((int(x[7:]) for x in extras if re.match(r"@trade:\d+$", x)), None)       # the profession you picked for the character
         self.extras = [x for x in extras if x[:1] != "@"]
+        self.panels = set()
         self.parents = []           # every addon loaded before this one
         self.history = []           # clicks and keys so far, so another session can be brought to the same place
         self.overrides = overrides or {}        # source to run in place of what's on disk
@@ -252,6 +256,36 @@ class Session:
                            "order": sorted((c for c in ix["categories"] if c in used and c != 428), key=lambda c: -ix["categories"][c][1]),
                            "groups": {k: {"name": v[0], "order": v[1]} for k, v in ix["activity_groups"].items()}})
 
+        def trades_now():
+            if not hasattr(self.assets, "trades"):
+                self.assets.trades = trades.load(self.assets)
+            return self.assets.trades
+
+        def trade(line):
+            t = trades_now()
+            if line not in t["lines"]:
+                return None
+            name, icon, opener = t["lines"][line]
+            mine = [r for r in t["recipes"].values() if r["line"] == line]
+            # Retail splits a profession by expansion: the newest one the tables list properly. Elsewhere there is one.
+            many = Counter(r["child"] for r in mine)
+            child = max((c for c, n in many.items() if n >= 20), default=max(many, default=0))
+            mine = sorted((r for r in mine if r["child"] == child), key=lambda r: (r["low"], r["spell"]))
+            order = lambda c: t["categories"][c][3]
+            cats = sorted({r["category"] for r in mine if r["category"]} | {t["categories"][r["category"]][1] for r in mine if r["category"]} - {0}, key=lambda c: order(c) if c in t["categories"] else 0)
+            return lua_of({"name": name, "icon": icon, "opener": opener, "child": child, "recipes": mine, "categories": cats})
+
+        def recipe(spell):
+            return lua_of(trades_now()["recipes"].get(spell))
+
+        def category(i):
+            c = trades_now()["categories"].get(i)
+            return lua_of({"name": c[0], "parent": c[1], "order": c[3]}) if c else None
+
+        def spell(i):
+            s = trades_now()["spells"].get(i)
+            return (to_lua(s[0]), s[1]) if s else None
+
         def rect(m, top):
             if m == top:
                 return 0, 1, 0, 1
@@ -268,7 +302,7 @@ class Session:
             b = maps.get(m, {}).get("box")
             return (b[4], b[2] - y * (b[2] - b[0]), b[3] - x * (b[3] - b[1])) if b else None
         size = lambda m: (maps[m]["box"][3] - maps[m]["box"][1], maps[m]["box"][2] - maps[m]["box"][0]) if maps.get(m, {}).get("box") else None
-        return {"known": lambda n: known["functions"].get(n), "definer": lambda kind, n: known[kind].get(n), "names": lambda kind: lua_of(known[kind]), "mapworld": world, "price": items.price, "finditems": find, "activities": activities,
+        return {"known": lambda n: known["functions"].get(n), "definer": lambda kind, n: known[kind].get(n), "names": lambda kind: lua_of(known[kind]), "mapworld": world, "trade": trade, "recipe": recipe, "tradecategory": category, "spell": spell, "price": items.price, "finditems": find, "activities": activities,
                 "itemclass": lambda c: to_lua(ix["classes"][c]) if c in ix["classes"] else None,
                 "itemsubclass": lambda c, s: to_lua(ix["subclasses"][c, s]) if (c, s) in ix["subclasses"] else None,
                 "map": lambda i: lua_of({k: v for k, v in maps[i].items() if k != "box"}) if i in maps else None, "mapsize": size,
@@ -293,7 +327,7 @@ class Session:
             os = keep
             io, package, require, module, dofile, loadfile, python, collectgarbage_ = nil
         """)
-        for name in ("widgets", "xml", "scene", "edit", "env", "standin", "windows"):
+        for name in ("widgets", "xml", "scene", "edit", "env", "standin", "trades", "panels", "windows"):
             with open(os.path.join(ENGINE, name + ".lua"), "rb") as f:
                 self._run(f.read().decode("latin-1"), "@engine/" + name)
         E = self.E = g.ENGINE
@@ -348,10 +382,10 @@ class Session:
             E.inWindows = True
             done = {a.lower() for a in BLIZZ_ADDONS}
             for w in self.windows:
+                done.update(a.lower() for a in self.known_windows[w].get("without", ()))
+                self._load_panels(self.known_windows[w].get("panels", ()))
                 for a in self.known_windows[w]["addons"]:
                     self._load_blizz(a, done)
-                for f in self.known_windows[w].get("files", ()):
-                    (self.E.LoadXML if f.endswith(".xml") else self.E.LoadLua)("Interface/AddOns/" + f, f.split("/")[0], self.rt.table())
             E.inWindows = False      # loaded, and in use
             E.EndBlizzard()
             E.WindowHooks()
@@ -397,6 +431,15 @@ class Session:
         self._load_toc(base, name)
         self.E.blizzLoaded[name] = True
 
+    def _load_panels(self, names):
+        """The files of Blizzard_UIPanels_Game that make some of its windows. The whole of it is most of the game's interface."""
+        base = "Interface/AddOns/Blizzard_UIPanels_Game"
+        raw = next(filter(None, (self._read(base + "/Blizzard_UIPanels_Game" + s + ".toc") for s in self.assets.game.suffixes)), "")
+        for f in toc_lines(raw, self.assets.game)[1]:
+            if f not in self.panels and any(re.fullmatch(re.escape(n) + r"\w*\.(lua|xml)", f.split("/")[-1]) for n in names):
+                self.panels.add(f)
+                (self.E.LoadXML if f.endswith(".xml") else self.E.LoadLua)(base + "/" + f, "Blizzard_UIPanels_Game", self.rt.table())
+
     def _load_parents(self):
         """What the addon builds on, each with its own saved settings: the .toc's required ones and the user's picks."""
         folder, g = os.path.join(self.assets.flavor, "Interface", "AddOns"), self.rt.globals()
@@ -434,7 +477,7 @@ class Session:
         me = T({"name": self.addon, "title": self.meta.get("title", self.addon), "notes": self.meta.get("notes", ""), "loaded": True, "meta": T(self.meta)})
         return T({"player": T({k: to_lua(v) if isinstance(v, str) else v for k, v in cfg["player"].items()}), "screen": T(cfg["screen"]),
                   "version": ver[0], "build": ver[1], "interface": game.interface, "expansion": game.expansion, "classic": game.family == "Classic", "maxLevel": game.max_level, "cvars": T({"uiScale": str(cfg["ui_scale"]), "useUiScale": "1", "miniWorldMap": "1"}),
-                  "items": T({}), "equipped": T({}), "bags": T({}), "bank": T({}), "spells": T({}), "group": min(self.group, 40), "addons": T([me]), "load": T([])})
+                  "items": T({}), "equipped": T({}), "bags": T({}), "bank": T({}), "spells": T({}), "group": min(self.group, 40), "windows": T({w: True for w in self.windows}), "trade": self.trade, "addons": T([me]), "load": T([])})
 
     def _saved(self, names, env, addon=None):
         """Runs the addon's SavedVariables file into `env`."""
@@ -466,6 +509,8 @@ class Session:
                 local f, err = loadstring(fn, "@profile")
                 if not f then E.Error(err) else E.Call(f, P, saved, look, load, E) end
             end""")(src, E, E.P, saved, self.look, lambda n: self._load_toc("Interface/AddOns/" + n, n) is not None)
+        E.standin.Outfit()
+        E.Panels()
         E.tracing, E.ownPrefix = True, self.addon + "/"
         self._load_parents()
         E.others = bool(self.parents or self.windows)

@@ -9,7 +9,7 @@ It runs the addon's own code with the game's own art and fonts, read from your i
 - Pick the game version and the addon at the top left. The versions come from your World of Warcraft folder.
 - **Use** mode: hover, click, drag, scroll and type as in the game.
 - **Edit** mode (F2): click a piece to select it, drag it to move it, or drag a handle to resize it. Arrow keys nudge by 1, with Shift by 10. Esc selects the piece around it, and a double-click picks the text inside a button.
-- **Show with**: adds the game's Auction House, Mail, Group Finder or World Map, other addons, and a party or raid around you. Addons yours requires are always there.
+- **Show with**: adds the game's own windows (Professions, Character, Bags, Bank, Merchant, Trainer, Quest, Trade, Friends, Macros, Auction House, Mail, Group Finder, World Map), other addons, and a party or raid around you. Addons yours requires are always there.
 - **Dim others** fades everything that isn't your addon. Other pieces work when clicked but can't be changed.
 - The panel on the right changes position, size, text, font, colour and opacity.
 - When one line of code makes many pieces, such as the rows of a list, a change covers all of them. Untick "Change all" for just one.

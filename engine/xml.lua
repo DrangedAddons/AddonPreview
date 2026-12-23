@@ -423,10 +423,19 @@ function E.NativeOf(name)
     return tag
 end
 
+local function ParentIn(a)       -- its own parent, or the one a template names
+    if a.parent then return a.parent end
+    for n in (a.inherits or ""):gmatch("[^,%s]+") do
+        local p = templates[n] and ParentIn(templates[n][2])
+        if p then return p end
+    end
+end
+
 -- A frame node inside a file or a <Frames> block.
 Create = function(node, parent)
     local tag, a = node[1], node[2]
-    if a.parent and not parent then parent = _G[a.parent] end
+    local own = not parent and ParentIn(a)
+    if own then parent = _G[own] end
     local ok, o = pcall(function()
         local o, s, intrinsic = E.MakeFrame(tag, a.name, parent)
         if intrinsic then
