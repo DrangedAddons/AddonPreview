@@ -399,13 +399,13 @@ async function tree() {
 }
 function paintTree() {
   const out = []; let skip = 99;
-  nodes.forEach(([id, depth, kind, label, on], i) => {
+  nodes.forEach(([id, depth, kind, label, on, mine], i) => {
     if (depth > skip) return; skip = 99;
-    const kids = nodes[i + 1] && nodes[i + 1][1] > depth, closed = shut.has(id) !== (depth >= 1 && kids && !shut.has('o' + id));
+    const kids = nodes[i + 1] && nodes[i + 1][1] > depth, closed = shut.has(id) !== (depth >= 1 && mine && kids && !shut.has('o' + id));
     if (kids && closed) skip = depth;
     const b = el('b', { textContent: kids ? (closed ? '+' : '-') : '' });
     b.onclick = e => { e.stopPropagation(); const k = depth >= 1 ? 'o' + id : id; shut.has(k) ? shut.delete(k) : shut.add(k); paintTree(); };
-    const row = el('div', { className: 'row' + (on ? '' : ' off') + (sel && sel.id === id ? ' sel' : ''), title: on ? '' : 'Hidden right now' }, b, label || kind, el('i', { textContent: label ? kind : '' }));
+    const row = el('div', { className: 'row' + (on ? '' : ' off') + (mine ? '' : ' theirs') + (sel && sel.id === id ? ' sel' : ''), title: [on ? '' : 'Hidden right now', mine ? '' : 'Not part of your addon'].filter(Boolean).join('. ') }, b, label || kind, el('i', { textContent: label ? kind : '' }));
     row.style.paddingLeft = 6 + depth * 12 + 'px'; row.dataset.id = id;
     row.onclick = () => choose(id);
     out.push(row);
@@ -528,14 +528,36 @@ function show(i) {
   $('addon').replaceChildren(...i.addons.map(a => el('option', { value: a, textContent: a, selected: a === i.addon }))); $('look').value = i.look;
   $('cmds').replaceChildren(...i.commands.map(([n, c]) => el('button', { textContent: n, title: c, onclick: () => run(c) })));
   $('slashes').replaceChildren(...i.slashes.map(s => el('option', { value: s })));
+  withMenu();
   document.title = i.addon + ' - Addon Preview';
   if (i.opened) return void (paintLogs(), props(), paintState());
   if (opened) events.push(['slash', opened]); else if (i.commands[0]) run(i.commands[0][1]);
   paintLogs(); props(); paintState();
 }
-const load = b => { if (b.addon) { opened = ''; shut.clear(); } $('status').textContent = 'Loading...'; return post('/load', b).then(show); };
+const load = b => { if (b.addon || b.with) { opened = ''; shut.clear(); } $('status').textContent = 'Loading...'; return post('/load', b).then(show); };
 $('addon').onchange = e => load({ addon: e.target.value }); $('look').onchange = e => load({ look: e.target.value }); $('reload').onclick = () => load({});
 $('slash').onkeydown = e => { if (e.key === 'Enter' && e.target.value) run(e.target.value.startsWith('/') ? e.target.value : '/' + e.target.value); };
+// What the addon is shown with. Changing it loads the addon again.
+function withMenu() {
+  const w = info.with, has = x => w.chosen.includes(x), menu = $('withmenu'), others = w.chosen.filter(x => x[0] !== '@' && !w.works.includes(x));
+  const put = (off, on) => load({ with: w.chosen.filter(x => !off.includes(x)).concat(on) });
+  const box = (id, label, note, fixed) => el('label', {}, el('input', { type: 'checkbox', checked: fixed || has(id), disabled: !!fixed, onchange: e => put([id], e.target.checked ? [id] : []) }), label, el('span', { className: 'n', textContent: note || '' }));
+  const part = (title, rows) => rows.length ? [el('h2', { textContent: title }), ...rows] : [];
+  const group = el('select', { ariaLabel: 'Players around you', onchange: e => put(w.chosen.filter(x => x.startsWith('@group:')), e.target.value ? [e.target.value] : []) },
+    ...[['', 'Alone'], ['@group:5', 'Party of 5'], ['@group:20', 'Raid of 20'], ['@group:40', 'Raid of 40']].map(([v, t]) => el('option', { value: v, textContent: t, selected: v ? has(v) : false })));
+  const listed = [info.addon, ...w.needs, ...w.works, ...others];
+  const more = el('select', { ariaLabel: 'Another addon', onchange: e => e.target.value && put([], [e.target.value]) }, el('option', { value: '', textContent: 'Another addon...' }),
+    ...info.addons.filter(a => !listed.includes(a)).map(a => el('option', { value: a, textContent: a })));
+  menu.replaceChildren(...part('Required by ' + info.addon, w.needs.map(a => box(a, a, 'always on', true))), ...part("The game's windows", w.windows.map(x => box(x.id, x.label, x.uses ? 'used by this addon' : ''))),
+    ...part('Addons it works with', [...w.works, ...others].map(a => box(a, a))), more, ...part('Players around you', [group]));
+  const n = w.needs.length + w.chosen.length;
+  $('with').textContent = n ? 'Show with (' + n + ')' : 'Show with'; $('dim').hidden = !n; $('dim').classList.toggle('on', w.dim);
+}
+function openWith(on) { const b = $('with').getBoundingClientRect(), m = $('withmenu'); m.hidden = !on; $('with').setAttribute('aria-expanded', on); m.style.left = b.left + 'px'; m.style.top = b.bottom + 4 + 'px'; }
+$('with').onclick = () => openWith($('withmenu').hidden);
+addEventListener('pointerdown', e => { if (!$('withmenu').hidden && !$('withmenu').contains(e.target) && e.target !== $('with')) openWith(false); }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('withmenu').hidden) { e.stopPropagation(); openWith(false); $('with').focus(); } }, true);
+$('dim').onclick = () => { info.with.dim = !info.with.dim; $('dim').classList.toggle('on', info.with.dim); post('/dim', { on: info.with.dim }); };
 let busy = false, lastTree = 0;
 async function tick() {
   if (busy || !info) return; busy = true;

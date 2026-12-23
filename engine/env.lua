@@ -117,6 +117,14 @@ function debugstack() return debug.traceback("", 2) end
 function debuglocals() return "" end
 function debugprofilestop() return E.now * 1000 end
 function debugprofilestart() end
+do      -- the client's xpcall hands extra arguments on
+    local plain = xpcall
+    function xpcall(fn, handler, ...)
+        local n, args = select("#", ...), { ... }
+        if n == 0 then return plain(fn, handler) end
+        return plain(function() return fn(unpack(args, 1, n)) end, handler)
+    end
+end
 function GetCurrentEnvironment() return _G end
 function SwapToGlobalEnvironment() end
 function newproxy2() end
@@ -193,6 +201,7 @@ local function NoteUse(name)        -- an addon relied on something that isn't s
     local w = E.Where(4)
     if w[1] then HOST.log("faked", name .. "   (" .. w[1] .. ")") end
 end
+E.NoteUse = NoteUse
 local function Default(r, depth)
     if r.Default ~= nil then return r.Default end
     if r.Nilable then return nil end
@@ -269,7 +278,16 @@ function E.LoadDocs(files)
     E.fakeEnums = {}
     setmetatable(Enum, group)
     setmetatable(Constants, group)
+    local depth = 1         -- the first load is under way already
+    function E.BeginBlizzard()      -- again, for one of the game's windows loaded later
+        depth = depth + 1
+        if depth > 1 then return end
+        setmetatable(Enum, group); setmetatable(Constants, group)
+        for k, t in pairs(E.fakeEnums) do setmetatable(t[k], filler) end
+    end
     function E.EndBlizzard()
+        depth = depth - 1
+        if depth > 0 then return end
         setmetatable(Enum, nil); setmetatable(Constants, nil)
         for k, t in pairs(E.fakeEnums) do setmetatable(t[k], nil) end
     end
@@ -281,7 +299,7 @@ function E.LoadDocs(files)
     end
     for _, d in ipairs(docs) do
         if d.Type == "ScriptObject" then
-            local class = FRAME_DOC[d.Name] or FRAME_DOC[(d.Name or ""):gsub("^FrameAPI(.*)$", "FrameAPI%1")]
+            local class = FRAME_DOC[d.Name] or E.classes[(d.Name or ""):gsub("^FrameAPI", "")] and d.Name:gsub("^FrameAPI", "") or FRAME_DOC[(d.Name or ""):gsub("^FrameAPI(.*)$", "FrameAPI%1")]
             if class then
                 methods[class] = methods[class] or {}
                 for _, f in ipairs(d.Functions or {}) do methods[class][f.Name] = Stub(class .. ":" .. f.Name, f) end
@@ -646,7 +664,9 @@ function E.GameState()
     C_AddOns.IsAddOnLoaded = function(v) local a = Find(v); return a and a.loaded or false, a and a.loaded or false end
     C_AddOns.GetAddOnEnableState = function(v) local a = Find(v); return a and a.loaded and 2 or 0 end
     C_AddOns.DoesAddOnExist = function(v) return Find(v) ~= nil end
-    C_AddOns.LoadAddOn = function(v) local a = Find(v); return a and a.loaded or false, "MISSING" end
+    C_AddOns.LoadAddOn = function(v) local a = Find(v); return a and a.loaded or E.blizzLoaded[v] or false, "MISSING" end
+    local function Loaded(v) local a = Find(v); local yes = a and a.loaded or E.blizzLoaded[v] or false; return yes, yes end
+    C_AddOns.IsAddOnLoaded = Loaded
     IsAddOnLoaded, GetAddOnMetadata, GetNumAddOns, GetAddOnInfo = C_AddOns.IsAddOnLoaded, C_AddOns.GetAddOnMetadata, C_AddOns.GetNumAddOns, C_AddOns.GetAddOnInfo
 
     -- chat
@@ -683,6 +703,7 @@ function E.Slash(line)
     cmd = cmd:lower()
     if cmd == "/run" or cmd == "/script" then RunScript(rest) return true end
     if cmd == "/reload" then ReloadUI() return true end
+    if cmd == "/window" then E.OpenWindow(rest) return true end      -- the toolbar's own, for the game's windows
     for key, fn in pairs(SlashCmdList) do
         for i = 1, 20 do
             local s = rawget(_G, "SLASH_" .. key .. i)
@@ -693,6 +714,7 @@ function E.Slash(line)
     HOST.log("chat", "No command " .. cmd)
     return false
 end
+E.blizzLoaded = {}
 function E.Note(t) HOST.log("faked", t) end
 
 -- Loads another addon for its tables: its windows, events and slash commands stay off.

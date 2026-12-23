@@ -65,7 +65,8 @@ local function Scripts(o, node)
             local chunk, err = loadstring("return function(self" .. (args ~= "" and ", " .. args or "") .. ")\n" .. body .. "\nend", "@" .. (E.xmlPath or "xml"))
             if chunk then fn = chunk() else E.Error(err) end
         end
-        if fn then
+        if fn and s.applyingIntrinsic then E.Builtin(s, name, fn, a.intrinsicOrder == "postcall")
+        elseif fn then
             s.scripts = s.scripts or {}
             local old = s.scripts[name] and s.scripts[name].main
             local inherit = a.inherit
@@ -426,7 +427,12 @@ Create = function(node, parent)
     if a.parent and not parent then parent = _G[a.parent] end
     local ok, o = pcall(function()
         local o, s, intrinsic = E.MakeFrame(tag, a.name, parent)
-        if intrinsic then Apply(o, intrinsics[intrinsic]) end
+        if intrinsic then
+            local s = o[0]
+            s.applyingIntrinsic = true
+            Apply(o, intrinsics[intrinsic])
+            s.applyingIntrinsic = nil
+        end
         Apply(o, node)
         return o
     end)
@@ -468,6 +474,7 @@ local function MakeFont(node)
 end
 
 function E.LoadXML(path, addon, ns)
+    if path:lower():match("%.lua$") then return E.LoadLua(path, addon, ns) end       -- <Include> takes these too
     local root = HOST.xml(path)
     if not root then HOST.log("missing", "file " .. path) return end
     local dir = path:match("^(.*)/[^/]*$") or ""
@@ -499,13 +506,67 @@ function E.LoadXML(path, addon, ns)
     Walk(root)
 end
 
+-- C_XMLUtil.GetTemplateInfo: scroll lists ask it how tall a row is.
+function E.TemplateInfo(name)
+    local node = templates[name]
+    if not node then return nil end
+    local info = { type = node[1], width = 0, height = 0, keyValues = {}, inherits = node[2].inherits, sourceLocation = "" }
+    local function Walk(n)
+        for p in (n[2].inherits or ""):gmatch("[^,%s]+") do if templates[p] then Walk(templates[p]) end end
+        for _, k in ipairs(n[3]) do
+            if k[1] == "Size" then local w, h = XY(k); info.width, info.height = w > 0 and w or info.width, h > 0 and h or info.height
+            elseif k[1] == "KeyValues" then for _, v in ipairs(k[3]) do info.keyValues[#info.keyValues + 1] = { key = v[2].key, value = v[2].value, type = v[2].type or "string" } end end
+        end
+    end
+    Walk(node)
+    return info
+end
 function E.LoadLua(path, addon, ns)
     local src = HOST.read(path)
     if not src then HOST.log("missing", "file " .. path) return end
     local fn, err = E.Compile(src, "@" .. path)
     if not fn then E.Error(err) return end
-    E.Call(fn, addon, ns)
+    -- Blizzard's files can be modules: what one returns is what import(".Name") gives another.
+    local before, at = import, path:match("^(.*/)")
+    function import(name) return E.modules[at .. name:gsub("^%.", ""):gsub("%.", "/")] end
+    local ok, got = E.Call(fn, addon, ns)
+    import = before
+    if ok and got ~= nil then E.modules[(path:gsub("%.lua$", ""))] = got end
 end
+E.modules = {}
+
+-- A template or mixin from a part of Blizzard's UI that isn't loaded: read the file that
+-- makes it. Frames in it stay unmade.
+local fetched = {}
+function E.Fetch(kind, name)
+    local path = E.canFetch and HOST.definer(kind, name)
+    if not path or fetched[path] then return nil end
+    fetched[path] = true
+    local tracing, muted, lazy, file = E.tracing, E.muted, E.lazy, E.xmlPath
+    E.tracing, E.muted, E.lazy = nil, true, {}
+    -- For one function only new names are kept, so nothing already running is replaced.
+    local had = {}
+    if kind == "function" then for k, v in next, _G do had[k] = v end end
+    E.BeginBlizzard()
+    if path:lower():match("%.xml$") then E.LoadXML(path, path:match("AddOns/([^/]+)"), {}) else E.LoadLua(path, path:match("AddOns/([^/]+)"), {}) end
+    E.EndBlizzard()
+    for k, v in next, had do if rawget(_G, k) ~= v then rawset(_G, k, v) end end
+    -- The rest of its part of the UI isn't there, so a function that needs it answers with nothing.
+    if kind == "function" then
+        for k, v in next, _G do
+            if had[k] == nil and type(v) == "function" and type(k) == "string" then
+                rawset(_G, k, function(...)
+                    local got = { pcall(v, ...) }
+                    if got[1] then return unpack(got, 2, table.maxn(got)) end
+                    E.NoteUse(k)
+                end)
+            end
+        end
+    end
+    E.tracing, E.muted, E.lazy, E.xmlPath = tracing, muted, lazy, file
+    return true
+end
+setmetatable(templates, { __index = function(t, k) if type(k) == "string" and E.Fetch("template", k) then return rawget(t, k) end end })
 
 -- Makes one of Blizzard's own windows by name.
 function E.Summon(name)

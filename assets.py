@@ -7,6 +7,7 @@ import gc
 import io
 import os
 import pickle
+import re
 import struct
 import threading
 import time
@@ -22,7 +23,10 @@ DATA = os.environ.get("ADDONPREVIEW_DATA") or HERE     # what this app writes; t
 CACHE = os.path.join(DATA, "cache")
 MANIFEST, ATLAS, ATLAS_MEMBER, ITEM, ITEM_SPARSE, STRINGS = 1375801, 897470, 897532, 841626, 1572924, 1394440
 COLORS = 4328468
-INDEX_FORMAT = 5
+INDEX_FORMAT = 6
+# Tables the stand-ins draw from: item categories, maps and their art, and what groups can be listed for.
+ITEM_CLASS, ITEM_SUBCLASS, ACTIVITY, ACTIVITY_GROUP, ACTIVITY_CATEGORY = 1140189, 1261604, 974813, 974812, 974814
+MAP, MAP_ART, MAP_ART_LAYER, MAP_ART_TILE, MAP_X_ART, MAP_ASSIGNMENT, MAP_OVERLAY, MAP_OVERLAY_TILE = 1957206, 1957202, 1957208, 1957210, 1957217, 1957219, 1134579, 1957212
 
 
 def decode_blp(raw):
@@ -107,6 +111,7 @@ class Assets:
         ix["strings"] = {t.string(i, 0): t.string(i, 1) for i in t.rows}
         t = Table(self.store.read(COLORS))
         ix["colors"] = {t.string(i, 0): "%08x" % (t.get(i, 1) & 0xFFFFFFFF) for i in t.rows}
+        self._load_world(ix)
         ix["ids"] = array.array("I", sorted(self.store.root))
         n, missing = dump_blizz.dump(self.store, os.path.join(CACHE, "blizz"))
         print("  %d textures, %d atlas pieces, %d items, %d strings, %d UI source files"
@@ -114,6 +119,61 @@ class Assets:
         with open(path, "wb") as f:
             pickle.dump(ix, f)
         self.index = ix
+
+    def _load_world(self, ix):
+        T = lambda i: Table(self.store.read(i))
+        f32 = lambda v: struct.unpack("<f", struct.pack("<I", v & 0xFFFFFFFF))[0]
+        try:
+            t = T(ITEM_CLASS)
+            ix["classes"] = {t.get(i, 1): t.string(i, 0) for i in t.rows}
+            t = T(ITEM_SUBCLASS)
+            ix["subclasses"] = {(t.get(i, 3), t.get(i, 4)): t.string(i, 1) or t.string(i, 0) for i in t.rows}
+            t = T(ACTIVITY_CATEGORY)
+            ix["categories"] = {i: (t.string(i, 0), t.get(i, 1)) for i in t.rows}
+            t = T(ACTIVITY_GROUP)
+            ix["activity_groups"] = {i: (t.string(i, 0), t.get(i, 2)) for i in t.rows}
+            t = T(ACTIVITY)
+            ix["activities"] = {i: {"name": t.string(i, 0), "group": t.get(i, 3), "order": t.get(i, 4), "category": t.get(i, 5), "map": t.get(i, 9),
+                                    "difficulty": t.get(i, 10), "size": t.get(i, 13), "display": t.get(i, 14), "low": t.get(i, 17), "high": t.get(i, 18)} for i in t.rows}
+            tiles, overlay_tiles, layers, overlays = {}, {}, {}, {}
+            t = T(MAP_ART_TILE)
+            for i in t.rows:
+                tiles.setdefault((t.parent.get(i), t.get(i, 2)), []).append((t.get(i, 0), t.get(i, 1), t.get(i, 3)))
+            t = T(MAP_OVERLAY_TILE)
+            for i in t.rows:
+                overlay_tiles.setdefault(t.parent.get(i), []).append((t.get(i, 0), t.get(i, 1), t.get(i, 3)))
+            t = T(MAP_OVERLAY)
+            for i in t.rows:
+                files = [f for _, _, f in sorted(overlay_tiles.get(i, []))]
+                if files:
+                    overlays.setdefault(t.get(i, 1), []).append([t.get(i, k) for k in (2, 3, 4, 5)] + [files])
+            t = T(MAP_ART_LAYER)
+            for i in t.rows:
+                layers.setdefault(t.parent.get(i), []).append([t.get(i, k) for k in range(5)] + [f32(t.get(i, 5)), f32(t.get(i, 6)), t.get(i, 7)])
+            t = T(MAP_ART)
+            art = {i: (t.get(i, 0), t.get(i, 2)) for i in t.rows}
+            t = T(MAP_X_ART)
+            of = {}
+            for i in t.rows:
+                if not t.get(i, 0):
+                    of.setdefault(t.parent.get(i), t.get(i, 1))
+            t = T(MAP_ASSIGNMENT)
+            spots = {}
+            for i in t.rows:
+                box = struct.unpack("<6f", t.get(i, 2).to_bytes(24, "little"))
+                spots.setdefault(t.get(i, 4), (box[0], box[1], box[3], box[4], t.get(i, 6)))
+            t = T(MAP)
+            ix["maps"] = {}
+            for i in t.rows:
+                a = of.get(i)
+                high, style = art.get(a, (0, 0))
+                ix["maps"][i] = {"name": t.string(i, 0), "parent": t.get(i, 2), "flags": t.get(i, 3), "type": t.get(i, 5), "art": a or 0, "highlight": high,
+                                 "layers": [x[1:] + [[f for _, _, f in sorted(tiles.get((a, x[0]), []))]] for x in sorted(layers.get(style, []))],
+                                 "overlays": overlays.get(a, []), "box": spots.get(i)}
+        except (KeyError, AssertionError, IndexError, struct.error, TypeError, OverflowError) as e:
+            print("  some tables couldn't be read:", repr(e))        # the stand-ins go without them
+        for k in ("classes", "subclasses", "categories", "activity_groups", "activities", "maps"):
+            ix.setdefault(k, {})
 
     # -- textures -------------------------------------------------------
     def find_file(self, path, exts=(".blp", ".tga", ".png", ".jpg")):
@@ -149,6 +209,8 @@ class Assets:
                 return "f%d" % fdid
         return None
 
+    _sized = None
+
     def _atlas_entry(self, name):
         """The piece the client draws for an atlas name, and whether it's double size.
         Forever's own art sits beside retail's under a -c60 suffix and wins; 2x art wins over 1x."""
@@ -158,6 +220,15 @@ class Assets:
                 return at[base + "-2x"], True
             if base in at:
                 return at[base], False
+        # Art kept in several sizes ("coin-gold-20x20"): the largest.
+        if self._sized is None:
+            self._sized = {}
+            for n in at:
+                m = re.fullmatch(r"(.+)[-_](\d+)x\d+", n)
+                if m and (m[1] not in self._sized or int(m[2]) > self._sized[m[1]][0]):
+                    self._sized[m[1]] = (int(m[2]), n)
+        if name in self._sized:
+            return at[self._sized[name][1]], False
         return None, False
 
     def atlas(self, name):

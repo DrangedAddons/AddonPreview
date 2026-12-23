@@ -98,6 +98,7 @@ E.Twins = Twins
 
 local function Locked(s)
     if not s.src or #s.src == 0 then return "Made by Blizzard's code, so there's nothing in the addon to change." end
+    if not E.Own(s) then return "Part of " .. s.src[1]:match("^[^/]+") .. ". Only your own addon's pieces can be changed." end
     if s.kind == "GameTooltip" then return "The game sizes tooltips from their text." end
 end
 -- A click on a button's label or art means the button.
@@ -492,15 +493,16 @@ function E.SaveInfo()
     return out
 end
 -- Every piece the addon made, shown or not, for comparing two sessions.
+-- How the addon's own pieces look now, by the order its code made them: {n: [name, id, ...]}
 function E.Snapshot()
     local out = {}
     for _, list in pairs(E.bySrc) do
-        for _, s in ipairs(list) do
+        for _, s in ipairs(list) do if s.nth then
             local l, t, r, b = Rect(s)
-            local v = { Label(s) ~= "" and Label(s) or s.intrinsic or s.kind, s.kind, s.shown and not s.edHide or false, l and { l, t, r, b } or false, s.text or false, s.alpha or 1,
+            local v = { Label(s) ~= "" and Label(s) or s.intrinsic or s.kind, s.id, s.kind, s.shown and not s.edHide or false, l and { l, t, r, b } or false, s.text or false, s.alpha or 1,
                 s.color or false, s.vc or { 1, 1, 1, 1 }, s.text and { FP(s, "font") or "", FP(s, "size") or 0, FP(s, "flags") or "", FP(s, "jh") or "", FP(s, "tc") or false } or false }
-            out[#out + 1] = Q(tostring(s.id)) .. ":" .. J(v)
-        end
+            out[#out + 1] = Q(tostring(s.nth)) .. ":" .. J(v)
+        end end
     end
     return "{" .. concat(out, ",") .. "}"
 end

@@ -34,6 +34,7 @@ class Table:
             self.common_maps.append(m)
         self.raw = raw
         self.rows = {}          # id -> (record bytes, absolute position)
+        self.parent = {}        # id -> the row it belongs to in another table
         self.strings = []       # (offset in the joined string data, size, position in the file)
         base = 0
         for key, off, recs, strsize, *_ in sections:
@@ -65,11 +66,19 @@ class Table:
                     if rid is None:
                         rid = self._value(rec, self.id_index, 0)
                     self.rows[rid] = (rec, o, (before, recs, off, strsize, total_rec))
+                if relsize:
+                    q += 8 * copycount + 6 * mapcount
+                    for i in range(struct.unpack_from("<I", raw, q)[0]):
+                        owner, at = struct.unpack_from("<II", raw, q + 12 + 8 * i)
+                        if at < recs:
+                            self.parent[ids[at] if ids else self._value(raw[off + at * self.rec_size:off + (at + 1) * self.rec_size], self.id_index, 0)] = owner
                 before += recs
             for i in range(copycount):
                 new, old = copies[2 * i], copies[2 * i + 1]
                 if old in self.rows:
                     self.rows[new] = self.rows[old]
+                    if old in self.parent:
+                        self.parent[new] = self.parent[old]
 
     def _bits(self, rec, off, size):
         v = int.from_bytes(rec[off // 8:(off + size + 7) // 8], "little")

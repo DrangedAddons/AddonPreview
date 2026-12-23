@@ -12,6 +12,8 @@ EM = 1000       # measured at this size, then scaled
 TOKEN = re.compile(
     r"\|c([0-9a-fA-F]{8})|\|cn([A-Za-z0-9_]+):|(\|r)|\|T(.*?)\|t|\|A(.*?)\|a|\|H(.*?)\|h|(\|h)|(\|n|\r\n|\n)|(\|\|)|\|K.*?\|k")
 
+PLURAL = re.compile(r"(\d+)([^\d|]*)\|4([^:;|]*):([^;|]*);")      # "3 |4Day:Days;"
+
 
 class TextLayout:
     def __init__(self, assets, named_color):
@@ -38,6 +40,8 @@ class TextLayout:
 
     def tokens(self, text, size):
         """[(kind, value, colour)]: t = text, i = inline image (key, w, h, ox, oy, uv, tint), n = line break"""
+        if "|4" in text:
+            text = PLURAL.sub(lambda m: m[1] + m[2] + (m[3] if int(m[1]) == 1 else m[4]), text)
         out, stack, pos = [], [], 0
 
         def add(s):

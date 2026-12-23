@@ -113,7 +113,7 @@ end
 E.bySrc = {}        -- objects by the addon lines that made them
 function E.SrcKey(s) return s.src and s.src[1] and s.kind .. "|" .. s.src[1] .. "|" .. (s.src[2] or "") end
 
-local objects = 0
+local objects, mine = 0, 0
 local function New(kind, name, parentState)
     local c = classes[kind]
     local o = {}
@@ -126,9 +126,14 @@ local function New(kind, name, parentState)
         s.src = E.Where(4)
         local k = E.SrcKey(s)
         if k then local l = E.bySrc[k] or {}; E.bySrc[k] = l; l[#l + 1] = s end
+        -- The addon's own pieces are counted apart: other people's come in no fixed order, so ids differ from run to run.
+        for i = 1, #s.src do
+            if not E.ownPrefix or s.src[i]:sub(1, #E.ownPrefix) == E.ownPrefix then mine = mine + 1; s.nth = mine break end
+        end
     end
     if name and name ~= "" and kind ~= "Font" then
-        if rawget(_G, name) == nil then _G[name] = o end
+        local had = rawget(_G, name)
+        if had == nil or type(had) == "table" and rawget(had, 0) and had[0].placeholder then _G[name] = o end
     end
     return o, s
 end
@@ -194,8 +199,9 @@ local function Rect(s)
         end
     end
     if not (T and B) then
-        if CY and T and h == 0 then B = 2 * CY - T
-        elseif CY and B and h == 0 then T = 2 * CY - B
+        -- Text keeps its own height: TOPLEFT + RIGHT on a text only sets where it starts and how wide it is.
+        if CY and T and h == 0 and not isText then B = 2 * CY - T
+        elseif CY and B and h == 0 and not isText then T = 2 * CY - B
         else
             if isText and h == 0 then
                 local _, th = TextSize(s, (R - L) / es)
@@ -232,16 +238,21 @@ E.Visible = Visible
 ---------------------------------------------------------------------------
 -- Scripts
 ---------------------------------------------------------------------------
+-- s.builtin: what an intrinsic frame type (EventFrame, DropdownButton...) always runs itself,
+-- before or after whatever script is set on it. SetScript doesn't touch those.
 local function Fire(s, name, ...)
-    local list = s.scripts and s.scripts[name]
-    if not list then return end
-    if list.main then Call(list.main, s.o, ...) end
-    for i = 1, #list do Call(list[i], s.o, ...) end
+    local list, own = s.scripts and s.scripts[name], s.builtin and s.builtin[name]
+    if own then for i = 1, #own.pre do Call(own.pre[i], s.o, ...) end end
+    if list then
+        if list.main then Call(list.main, s.o, ...) end
+        for i = 1, #list do Call(list[i], s.o, ...) end
+    end
+    if own then for i = 1, #own.post do Call(own.post[i], s.o, ...) end end
 end
 E.Fire = Fire
 local function HasScript(s, name)
     local l = s.scripts and s.scripts[name]
-    return l and (l.main or #l > 0) and true or false
+    return l and (l.main or #l > 0) and true or s.builtin and s.builtin[name] and true or false
 end
 E.HasScriptSet = HasScript
 
@@ -324,8 +335,18 @@ function Object.SetScript(o, name, fn)
     if type(name) ~= "string" then error("Usage: SetScript(\"type\", function)", 2) end
     s.scripts = s.scripts or {}
     s.scripts[name] = fn and { main = fn } or nil
-    if name == "OnUpdate" then E.updaters[s] = fn and true or nil end
-    if fn and s.isFrame then
+    if name == "OnUpdate" then E.updaters[s] = (fn or s.builtin and s.builtin.OnUpdate) and true or nil end
+    if fn then E.ScriptFlags(s, name) end
+end
+function E.Builtin(s, name, fn, post)
+    s.builtin = s.builtin or {}
+    s.builtin[name] = s.builtin[name] or { pre = {}, post = {} }
+    tinsert(s.builtin[name][post and "post" or "pre"], fn)
+    if name == "OnUpdate" then E.updaters[s] = true end
+    E.ScriptFlags(s, name)
+end
+function E.ScriptFlags(s, name)
+    if s.isFrame then
         if name == "OnEnter" or name == "OnLeave" then s.mouseMotion = true end
         if name == "OnMouseDown" or name == "OnMouseUp" or name == "OnEnter" or name == "OnLeave" then
             if s.mouse == nil then s.mouse = true end
@@ -621,8 +642,9 @@ function TextureBase.ClearTextureSlice(o) o[0].slice = nil; Paint() end
 function TextureBase.SetTextureSliceMode(o, m) o[0].sliceMode = m end
 function TextureBase.IsObjectLoaded() return true end
 function TextureBase.SetPortrait() end
-function Line.SetStartPoint(o, p, rel, x, y) o[0].p1 = { p, rel and AsState(rel, "SetStartPoint") or o[0].parent, x or 0, y or 0 }; Paint() end
-function Line.SetEndPoint(o, p, rel, x, y) o[0].p2 = { p, rel and AsState(rel, "SetEndPoint") or o[0].parent, x or 0, y or 0 }; Paint() end
+-- (point, x, y) measures from the parent
+function Line.SetStartPoint(o, p, rel, x, y) if type(rel) == "number" then rel, x, y = nil, rel, x end o[0].p1 = { p, rel and AsState(rel, "SetStartPoint") or o[0].parent, x or 0, y or 0 }; Paint() end
+function Line.SetEndPoint(o, p, rel, x, y) if type(rel) == "number" then rel, x, y = nil, rel, x end o[0].p2 = { p, rel and AsState(rel, "SetEndPoint") or o[0].parent, x or 0, y or 0 }; Paint() end
 function Line.SetThickness(o, t) o[0].thickness = t; Paint() end
 function Line.GetThickness(o) return o[0].thickness or 1 end
 
@@ -1511,6 +1533,39 @@ end
 -- CreateFrame
 ---------------------------------------------------------------------------
 local lower = {}
+-- The map's own widgets. Quest areas and fog aren't drawn; people are.
+local function Quiet(kind, names) for n in names:gmatch("%S+") do classes[kind].methods[n] = classes[kind].methods[n] or function() end end end
+Quiet("QuestPOIFrame", "SetFillTexture SetBorderTexture SetFillAlpha SetBorderAlpha SetBorderScalar DrawBlob DrawNone DrawAll EnableSmoothing EnableMerging SetMergeThreshold SetNumSplinePoints UpdateMouseOverTooltip GetTooltipIndex SetMapID UpdateQuestPOI")
+Quiet("ScenarioPOIFrame", "SetFillTexture SetBorderTexture SetFillAlpha SetBorderAlpha SetBorderScalar DrawBlob DrawNone DrawAll SetMapID UpdateMouseOverTooltip GetScenarioTooltipText")
+Quiet("ArchaeologyDigSiteFrame", "SetFillTexture SetBorderTexture SetFillAlpha SetBorderAlpha SetBorderScalar DrawBlob DrawNone SetMapID")
+Quiet("FogOfWarFrame", "SetFogOfWarBackgroundAtlas SetFogOfWarBackgroundTexture SetFogOfWarMaskAtlas SetFogOfWarMaskTexture SetMaskScalar")
+Quiet("UnitPositionFrame", "SetPlayerPingTexture SetPlayerPingScale StartPlayerPing StopPlayerPing SetMouseOverUnits SetFallbackTexture")
+for _, kind in ipairs({ "FogOfWarFrame", "UnitPositionFrame" }) do
+    classes[kind].methods.SetUiMapID = function(o, id) o[0].uiMapID = id; if o.OnUiMapChanged then o:OnUiMapChanged(id) end end
+    classes[kind].methods.GetUiMapID = function(o) return o[0].uiMapID end
+end
+local Units = classes.UnitPositionFrame.methods
+function Units.GetMouseOverUnits() end
+function Units.ClearUnits(o) o[0].units = {} end
+function Units.AddUnit(o, unit, tex, w, h, r, g, b, a) local u = o[0].units or {}; o[0].units = u; u[#u + 1] = { unit, tex, w, h, r, g, b, a } end
+function Units.AddUnitAtlas(o, unit, atlas, w, h, r, g, b, a) Units.AddUnit(o, unit, { atlas }, w, h, r, g, b, a) end
+Units.AddUnitFileID = Units.AddUnit
+function Units.FinalizeUnits(o)
+    local s = o[0]
+    s.dots = s.dots or {}
+    for _, t in ipairs(s.dots) do t:Hide() end
+    for i, u in ipairs(s.units or {}) do
+        local at = s.uiMapID and C_Map.GetPlayerMapPosition(s.uiMapID, u[1])
+        if at then
+            local t = s.dots[i] or o:CreateTexture(nil, "OVERLAY")
+            s.dots[i] = t
+            if type(u[2]) == "table" then t:SetAtlas(u[2][1]) else t:SetTexture(u[2]) end
+            t:SetSize(u[3] or 16, u[4] or 16); t:SetVertexColor(u[5] or 1, u[6] or 1, u[7] or 1, u[8] or 1)
+            t:ClearAllPoints(); t:SetPoint("CENTER", o, "TOPLEFT", at.x * o:GetWidth(), -at.y * o:GetHeight()); t:Show()
+        end
+    end
+end
+
 function E.Seal(docMethods)     -- flatten the classes, and fill in documented methods that aren't simulated
     local function Flat(c)
         if c.index then return c.index end

@@ -10,6 +10,8 @@ import lupa.lua51 as lua
 
 from assets import CACHE, DATA, HERE
 from textlayout import TextLayout
+from windows import WINDOWS
+import standin
 
 ENGINE = os.path.join(HERE, "engine")
 BLIZZ = os.path.join(CACHE, "blizz")
@@ -17,7 +19,7 @@ BLIZZ_ADDONS = ["Blizzard_ProjectConstants", "Blizzard_SharedXMLBase", "Blizzard
                 "Blizzard_SharedXML", "Blizzard_SharedXMLGame", "Blizzard_FrameXMLBase", "Blizzard_FrameXMLUtil", "Blizzard_AccessibilityTemplates",
                 "Blizzard_UIPanelTemplates", "Blizzard_MoneyFrame", "Blizzard_ItemButton", "Blizzard_AutoComplete", "Blizzard_GameTooltip",
                 "Blizzard_GameMenuEsc", "Blizzard_StaticPopup", "Blizzard_StaticPopup_Game", "Blizzard_ColorPickerFrame"]
-GAME_TYPES = {"mainline", "camelot", "standard"}
+GAME_TYPES = {"mainline", "camelot"}      # "standard" is retail alone: files marked for it don't load in Forever
 
 _xml_cache, _read_cache, _code_cache = {}, {}, {}
 
@@ -59,6 +61,21 @@ def toc_lines(text):
     return meta, files
 
 
+def read_toc(folder, name):
+    for s in ("_Camelot", "", "_Mainline"):
+        p = os.path.join(folder, name, name + s + ".toc")
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                return f.read().decode("latin-1")
+    return None
+
+
+def dependencies(toc, optional=False):
+    """The addons a .toc's text asks for."""
+    want = r"optionaldeps" if optional else r"requireddeps?|dependencies|dep"
+    return [n.strip() for line in re.findall(r"(?im)^##\s*(?:%s)\s*:\s*(.*)$" % want, toc.replace("\r", "")) for n in line.split(",") if n.strip()]
+
+
 def deep_lua(rt, v):
     if isinstance(v, dict):
         return rt.table_from({to_lua(k): deep_lua(rt, x) for k, x in v.items()})
@@ -77,7 +94,11 @@ def deep_py(v):
 
 
 class Session:
-    def __init__(self, assets, config, addon, look, overrides=None):
+    def __init__(self, assets, config, addon, look, overrides=None, extras=()):
+        self.windows = [x[1:] for x in extras if x[:1] == "@" and x[1:] in WINDOWS]       # the game's own, by the names in windows.py
+        self.group = next((int(x[7:]) for x in extras if re.match(r"@group:\d+$", x)), 0)       # stand-in players around you
+        self.extras = [x for x in extras if x[:1] != "@"]
+        self.parents = []           # every addon loaded before this one
         self.history = []           # clicks and keys so far, so another session can be brought to the same place
         self.overrides = overrides or {}        # source to run in place of what's on disk
         self.assets, self.config, self.addon, self.look = assets, config, addon, look
@@ -206,16 +227,60 @@ class Session:
         it = self.assets.item(int(i))
         return (to_lua(it[0]) if it[0] else None,) + it[1:] if it else (None,) * 7
 
+    def _world(self):
+        """What engine/standin.lua asks: items to list, prices, maps and what groups form for."""
+        ix, known = self.assets.index, standin.known_globals(BLIZZ, CACHE)
+        if not hasattr(self.assets, "items_for_sale"):
+            self.assets.items_for_sale = standin.Items(self.assets)
+        items, maps = self.assets.items_for_sale, ix["maps"]
+
+        def lua_of(v):
+            if isinstance(v, dict):
+                return self.rt.table_from({to_lua(k) if isinstance(k, str) else k: lua_of(x) for k, x in v.items()})
+            if isinstance(v, (list, tuple)):
+                return self.rt.table_from([lua_of(x) for x in v])
+            return to_lua(v) if isinstance(v, str) else v
+
+        def find(f):
+            classes = [(c[1], c[2], c[3]) for c in f["classes"].values()] if f["classes"] else ()
+            return lua_of(items.find(to_py(f["text"] or ""), classes, f["low"] or 0, f["high"] or 0, set(f["qualities"].values()) if f["qualities"] else (), f["limit"] or 100))
+
+        def activities():
+            acts = ix["activities"]
+            used = {a["category"] for a in acts.values()}
+            return lua_of({"activities": acts, "list": sorted(acts), "categories": {k: v[0] for k, v in ix["categories"].items()},
+                           "order": sorted((c for c in ix["categories"] if c in used and c != 428), key=lambda c: -ix["categories"][c][1]),
+                           "groups": {k: {"name": v[0], "order": v[1]} for k, v in ix["activity_groups"].items()}})
+
+        def rect(m, top):
+            if m == top:
+                return 0, 1, 0, 1
+            a, b = maps.get(m, {}).get("box"), maps.get(top, {}).get("box")
+            if not a or not b or a[4] != b[4] or b[3] == b[1] or b[2] == b[0]:
+                return None
+            return (b[3] - a[3]) / (b[3] - b[1]), (b[3] - a[1]) / (b[3] - b[1]), (b[2] - a[2]) / (b[2] - b[0]), (b[2] - a[0]) / (b[2] - b[0])
+
+        def at(top, x, y):
+            hits = [(r[1] - r[0], m) for m in maps if maps[m]["parent"] == top for r in [rect(m, top)] if r and r[0] <= x <= r[1] and r[2] <= y <= r[3]]
+            return min(hits)[1] if hits else None
+        size = lambda m: (maps[m]["box"][3] - maps[m]["box"][1], maps[m]["box"][2] - maps[m]["box"][0]) if maps.get(m, {}).get("box") else None
+        return {"known": lambda n: known["functions"].get(n), "definer": lambda kind, n: known[kind].get(n), "price": items.price, "finditems": find, "activities": activities,
+                "itemclass": lambda c: to_lua(ix["classes"][c]) if c in ix["classes"] else None,
+                "itemsubclass": lambda c, s: to_lua(ix["subclasses"][c, s]) if (c, s) in ix["subclasses"] else None,
+                "map": lambda i: lua_of({k: v for k, v in maps[i].items() if k != "box"}) if i in maps else None, "mapsize": size,
+                "mapnamed": lambda n: next((i for i, m in maps.items() if m["name"] == to_py(n)), None),
+                "mapkids": lambda p: lua_of(sorted(i for i, m in maps.items() if m["parent"] == p)), "maprect": rect, "mapat": at}
+
     # -- start-up ---------------------------------------------------------
     def _boot(self):
         rt, g = self.rt, self.rt.globals()
         self._tex = {}
         g.HOST = rt.table_from({
-            "log": self._log, "read": self._read, "xml": self._xml, "resolve": self._resolve, "texture": self._texture, "fileid": self._fileid,
+            "log": self._log, "read": self._read, "xml": self._xml, "resolve": self._resolve, "texture": self._texture, "fileid": self._fileid, "hasfile": lambda f: bool(self._texture(f) or self.assets.font_bytes(to_py(f))) if f else False,
             "atlas": self._atlas, "text": self._layout,
             "width": lambda f, z, t, ppu: self.text.width(to_py(f), z, to_py(t), ppu), "fontok": lambda p: self.assets.font_bytes(to_py(p)) is not None if p not in self.text.fonts else True,
             "code": self._code, "keep": lambda n, src, code: _code_cache.__setitem__(n, (src, code)),
-            "quote": lambda v: json.dumps(to_py(v)), "bit": self._bit, "colors": self._colors, "item": self._item})
+            "quote": lambda v: json.dumps(to_py(v)), "bit": self._bit, "colors": self._colors, "item": self._item, **self._world()})
         g.PROFILE = self._profile()
         # Addon code gets no way to files, processes or Python.
         rt.execute("collectgarbage('stop')")       # nothing much to free while starting
@@ -224,7 +289,7 @@ class Session:
             os = keep
             io, package, require, module, dofile, loadfile, python, collectgarbage_ = nil
         """)
-        for name in ("widgets", "xml", "scene", "edit", "env"):
+        for name in ("widgets", "xml", "scene", "edit", "env", "standin", "windows"):
             with open(os.path.join(ENGINE, name + ".lua"), "rb") as f:
                 self._run(f.read().decode("latin-1"), "@engine/" + name)
         E = self.E = g.ENGINE
@@ -267,9 +332,25 @@ class Session:
             for _, n in ipairs({ "WorldMapFrame", "PlayerFrame", "TargetFrame", "CharacterFrame", "PaperDollFrame", "MerchantFrame", "LootFrame", "SettingsPanel",
                 "GameMenuFrame", "MailFrame", "TradeFrame", "FriendsFrame", "SpellBookFrame", "QuestFrame", "GossipFrame", "ObjectiveTrackerFrame",
                 "PVEFrame", "LFGListFrame", "MinimapCluster", "BuffFrame", "AddonCompartmentFrame" }) do
-                if rawget(_G, n) == nil then CreateFrame("Frame", n, UIParent):Hide() end
+                if rawget(_G, n) == nil then local f = CreateFrame("Frame", n, UIParent); f:Hide(); f[0].placeholder = true end
             end
+            for i = 1, 3 do E.Summon("DropDownList" .. i) end
         """, "@engine/ready", E, host_api)
+        E.KnownGlobals()
+        E.WindowHooks()
+        E.Standins()
+        if self.windows:
+            E.BeginBlizzard()
+            E.inWindows = True
+            done = {a.lower() for a in BLIZZ_ADDONS}
+            for w in self.windows:
+                for a in WINDOWS[w]["addons"]:
+                    self._load_blizz(a, done)
+            E.inWindows = False      # loaded, and in use
+            E.EndBlizzard()
+            E.WindowHooks()
+            E.Standins()
+        self.window_errors = [m for k, m in self.engine_errors if k == "error"] if self.windows else []
         self.quiet = False
         self._load_addon()
         E.LuaCollect()
@@ -282,7 +363,7 @@ class Session:
         return fn(*args)
 
     def _load_toc(self, base, addon, ns=None):
-        for toc in (base + "/" + addon + "_Camelot.toc", base + "/" + addon + ".toc"):
+        for toc in (base + "/" + addon + s + ".toc" for s in ("_Camelot", "", "_Mainline")):
             raw = self._read(toc)
             if raw is not None:
                 break
@@ -296,6 +377,48 @@ class Session:
             (self.E.LoadXML if f.lower().endswith(".xml") else self.E.LoadLua)(path, addon, ns)
         return meta
 
+    def _load_blizz(self, name, done):
+        """One of Blizzard's own addons, after the ones it needs."""
+        if name.lower() in done:
+            return
+        done.add(name.lower())
+        base = "Interface/AddOns/" + name
+        raw = next(filter(None, (self._read(base + "/" + name + s + ".toc") for s in ("_Camelot", "", "_Mainline"))), None)
+        if raw is None:
+            return
+        for d in dependencies(raw):
+            self._load_blizz(d, done)
+        self._load_toc(base, name)
+        self.E.blizzLoaded[name] = True
+
+    def _load_parents(self):
+        """What the addon builds on, each with its own saved settings: the .toc's required ones and the user's picks."""
+        folder, g = os.path.join(self.assets.flavor, "Interface", "AddOns"), self.rt.globals()
+        done = {self.addon.lower()}
+
+        def load(name):
+            if name.lower() in done or name.startswith("Blizzard_"):
+                return
+            done.add(name.lower())
+            toc = read_toc(folder, name)
+            if toc is None:
+                self._log("missing", "addon " + name)
+                return
+            for d in dependencies(toc):
+                load(d)
+            meta = toc_lines(toc)[0]
+            self.E.P["addons"][len(self.E.P["addons"]) + 1] = self.rt.table_from({
+                "name": name, "title": meta.get("title", name), "notes": meta.get("notes", ""), "loaded": True, "meta": self.rt.table_from(meta)})
+            saved = self.rt.table()
+            self._saved((), saved, name)
+            self._load_toc("Interface/AddOns/" + name, name)
+            for k in list(saved.keys()):
+                g[k] = saved[k]
+            self.parents.append(name)
+            self.E.FireEvent("ADDON_LOADED", name)
+        for d in dependencies(read_toc(folder, self.addon) or "") + self.extras:
+            load(d)
+
     def _profile(self):
         rt, cfg = self.rt, self.config
         T = rt.table_from
@@ -305,12 +428,12 @@ class Session:
         ver = next((v for v in version if re.match(r"\d+\.\d+\.\d+\.\d+$", v)), "1.60.1.0").rsplit(".", 1)
         me = T({"name": self.addon, "title": self.meta.get("title", self.addon), "notes": self.meta.get("notes", ""), "loaded": True, "meta": T(self.meta)})
         return T({"player": T({k: to_lua(v) if isinstance(v, str) else v for k, v in cfg["player"].items()}), "screen": T(cfg["screen"]),
-                  "version": ver[0], "build": ver[1], "interface": 16001, "cvars": T({"uiScale": str(cfg["ui_scale"]), "useUiScale": "1"}),
-                  "items": T({}), "equipped": T({}), "bags": T({}), "bank": T({}), "spells": T({}), "addons": T([me]), "load": T([])})
+                  "version": ver[0], "build": ver[1], "interface": 16001, "cvars": T({"uiScale": str(cfg["ui_scale"]), "useUiScale": "1", "miniWorldMap": "1"}),
+                  "items": T({}), "equipped": T({}), "bags": T({}), "bank": T({}), "spells": T({}), "group": min(self.group, 40), "addons": T([me]), "load": T([])})
 
-    def _saved(self, names, env):
+    def _saved(self, names, env, addon=None):
         """Runs the addon's SavedVariables file into `env`."""
-        base = os.path.join(self.assets.flavor, "WTF", "Account", self.config["account"], "SavedVariables", self.addon + ".lua")
+        base = os.path.join(self.assets.flavor, "WTF", "Account", self.config["account"], "SavedVariables", (addon or self.addon) + ".lua")
         if not os.path.isfile(base):
             return
         with open(base, "rb") as f:
@@ -328,7 +451,8 @@ class Session:
         saved = self.rt.table()
         self._saved(names, saved)
         with open(os.path.join(HERE, "profiles", "_looks.lua"), "rb") as f:
-            self._run(f.read().decode("latin-1"), "@profiles/_looks", self.look, E)
+            if "EllesmereUI" not in self.extras:
+                self._run(f.read().decode("latin-1"), "@profiles/_looks", self.look, E)
         profile = next((p for p in (os.path.join(d, "profiles", self.addon + ".lua") for d in (DATA, HERE)) if os.path.isfile(p)), "")
         if os.path.isfile(profile):
             with open(profile, "rb") as f:
@@ -337,8 +461,12 @@ class Session:
                 local f, err = loadstring(fn, "@profile")
                 if not f then E.Error(err) else E.Call(f, P, saved, look, load, E) end
             end""")(src, E, E.P, saved, self.look, lambda n: self._load_toc("Interface/AddOns/" + n, n) is not None)
-        E.tracing = True
+        E.tracing, E.ownPrefix = True, self.addon + "/"
+        self._load_parents()
+        E.others = bool(self.parents or self.windows)
+        theirs = {k for k in g.SlashCmdList.keys()}
         self._load_toc("Interface/AddOns/" + self.addon, self.addon)
+        self.theirs = theirs
         for n in names:
             if saved[n] is not None:
                 g[n] = saved[n]
@@ -366,10 +494,14 @@ class Session:
             for k in pairs(SlashCmdList) do local s = rawget(_G, "SLASH_" .. k .. "1"); if s then t[#t + 1] = s end end
             table.sort(t); return table.concat(t, "\\n") end""")()
         listed = [s for s in slashes.split("\n") if s]
+        g = self.rt.globals()
+        parent = {g["SLASH_" + k + "1"] for k in self.theirs}
         if not out:
-            for s in listed[:4]:
+            for s in [s for s in listed if s not in parent][:4]:
                 add(s, s)
-        return out, listed
+        for s in [s for s in listed if s in parent][:3]:
+            add(s, s)
+        return [[WINDOWS[w]["label"], "/window " + w] for w in self.windows] + out, listed
 
     def tick(self, dt, events=()):
         E = self.E

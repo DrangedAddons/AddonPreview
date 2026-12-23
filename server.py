@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import saver
 import settings
+import windows
 from assets import DATA, HERE, Assets
 from host import Session, to_lua, to_py
 
@@ -25,6 +26,7 @@ class App:
         self.lock = threading.RLock()
         self.gen = int(time.time())
         self.addon, self.look = "", "default"
+        self.extras, self.dim = {}, False       # {addon: what it's shown with}, and whether the rest is faded
         self.session = self.error = None
         self.opened, self.files, self.checked, self.last, self.scene = False, {}, 0, time.time(), "[]"
         self.plan = None
@@ -45,6 +47,7 @@ class App:
                 self.save_edits()
                 CFG, ASSETS, ADDONS = cfg, assets, os.path.join(assets.flavor, "Interface", "AddOns")
                 self.addon, self.look = cfg.get("addon") or "", cfg.get("look") or "default"
+                self.extras, self.dim = cfg["with"], cfg["dim"]
                 if not os.path.isdir(os.path.join(ADDONS, self.addon)) or not self.addon:
                     self.addon = settings.first_addon(ADDONS) or ""
                 self.open_edits()
@@ -155,7 +158,7 @@ class App:
         if self.original:
             self.original = False
             self.session.set_edits(self.doc)
-        self.plan = saver.Plan(ASSETS, CFG, self.addon, self.look, self.doc, self.session.history)
+        self.plan = saver.Plan(ASSETS, CFG, self.addon, self.look, self.doc, self.session.history, self.extras.get(self.addon, ()))
         threading.Thread(target=self.plan.run, daemon=True).start()
 
     def stop_plan(self):
@@ -211,7 +214,8 @@ class App:
             self.session = None
             gc.collect()        # the old one is a web of Lua and Python references: hundreds of MB that wouldn't go by itself
             try:
-                self.session = Session(ASSETS, CFG, self.addon, self.look)
+                self.session = Session(ASSETS, CFG, self.addon, self.look, extras=self.extras.get(self.addon, ()))
+                self.set_dim(self.dim)
                 self.error = None
                 if self.doc and not self.original:
                     self.session.set_edits(self.doc)
@@ -219,12 +223,17 @@ class App:
                 self.session, self.error = None, "%s: %s" % (type(e).__name__, e)
                 print(self.error, file=sys.stderr)
 
+    def set_dim(self, on):
+        self.dim = on
+        if self.session:
+            self.session.E.dim = 0.3 if on else None
+
     def info(self):
         s = self.session
         if self.loading:
             return {"gen": self.gen, "loading": self.loading}
         cmds, slashes = s.commands() if s else ([], [])
-        return {"gen": self.gen, "opened": self.opened, "addon": self.addon, "look": self.look, "fonts": self.fonts(), "edits": self.edit_state(), "error": self.error, "commands": cmds, "slashes": slashes,
+        return {"gen": self.gen, "opened": self.opened, "addon": self.addon, "look": self.look, "fonts": self.fonts(), "edits": self.edit_state(), "error": self.error, "with": dict(windows.choices(ADDONS, self.addon), chosen=self.extras.get(self.addon, []), dim=self.dim), "commands": cmds, "slashes": slashes,
                 "screen": [768 * CFG["screen"][0] / CFG["screen"][1], 768], "physical": CFG["screen"],
                 "addons": sorted((d for d in os.listdir(ADDONS) if os.path.isfile(os.path.join(ADDONS, d, d + ".toc"))), key=str.lower)}
 
@@ -368,11 +377,18 @@ class Handler(BaseHTTPRequestHandler):
                         APP.open_edits()
                     if body.get("look"):
                         APP.look = body["look"]
-                    settings.remember(APP.addon, APP.look)
+                    if isinstance(body.get("with"), list):
+                        APP.extras[APP.addon] = [x for x in body["with"] if isinstance(x, str)]
+                    settings.remember(APP.addon, APP.look, APP.extras, APP.dim)
                     APP.reload()
                     return self.send(APP.info())
                 if not s:
                     return self.send("null")
+                if path == "/dim":
+                    APP.set_dim(bool(body["on"]))
+                    s.E.Paint()
+                    settings.remember(APP.addon, APP.look, APP.extras, APP.dim)
+                    return self.send({})
                 if path == "/save":
                     try:
                         if body["op"] == "plan":

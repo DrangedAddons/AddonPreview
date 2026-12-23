@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- See your addon together with what it belongs to. Addons it requires load by themselves, so DailyReals shows inside Dungeon Journal.
+- **Show with** adds other addons and the game's own Auction House, Mail, Group Finder and World Map. The choice is remembered for each addon.
+- Only your addon's pieces can be changed. The rest works when you click it but is locked, and Save never writes to it.
+- **Dim others** fades everything that isn't yours.
+- Auctions, letters, groups and players are made up from the game's own items, dungeons and classes, and are the same every time. Pick a party or a raid under Show with.
+- A text held by a corner and a side keeps its own height, as in the game. It used to drop to the middle of its box.
+- Fit shows your window and the one it sits beside.
+
 ## 0.2.0
 
 - Save your changes into the addon's Lua (Save button or Ctrl+S). It shows the lines it will change and lets you pick.

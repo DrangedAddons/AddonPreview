@@ -232,15 +232,16 @@ class Finder:
 class Plan:
     """Works out, in the background, what saving would write. The page polls `state()`."""
 
-    def __init__(self, assets, config, addon, look, doc, history):
+    def __init__(self, assets, config, addon, look, doc, history, extras=()):
         self.assets, self.config, self.addon, self.look = assets, config, addon, look
+        self.extras = list(extras)      # what else is on screen: the clicks in `history` may need it
         self.doc, self.history = json.loads(json.dumps(doc)), list(history)
         self.items, self.done, self.total, self.error, self.ready = [], 0, 0, None, False
         self.texts = {}         # file -> its text when the plan was made
         self.stop = False
 
     def session(self, overrides=None):
-        s = Session(self.assets, self.config, self.addon, self.look, overrides)
+        s = Session(self.assets, self.config, self.addon, self.look, overrides, self.extras)
         s.replay(self.history)
         return s
 
@@ -419,8 +420,8 @@ class Plan:
         out = {}
         for k in want.keys() | got.keys():
             a, b = want.get(k), got.get(k)
-            if a is None or b is None or not same(a[1:], b[1:]):
-                out[int(k)] = (a or b)[0]
+            if a is None or b is None or not same(a[2:], b[2:]):
+                out[(a or b)[1]] = (a or b)[0]
         return out
 
     # -- for the page -----------------------------------------------------
@@ -460,7 +461,7 @@ class Plan:
             if raw[len(bom):].decode("latin-1") != self.texts[f]:
                 raise ValueError(f + " has changed since these changes were checked. Press Save again.")
             raws[f] = (raw, bom + new.encode("latin-1"))
-        s = Session(self.assets, self.config, self.addon, self.look, {"Interface/AddOns/" + f: t for f, t in files.items()})      # all the ticked ones together
+        s = Session(self.assets, self.config, self.addon, self.look, {"Interface/AddOns/" + f: t for f, t in files.items()}, self.extras)      # all the ticked ones together
         s.replay(self.history)
         if len(s.problems()) > self.problems:
             raise ValueError("The addon gives an error with these changes together, so nothing was saved: " + s.problems()[-1])

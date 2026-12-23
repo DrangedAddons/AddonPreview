@@ -109,12 +109,16 @@ def load():
     c = _json(FILE)
     if not c or not game_root(c.get("game_dir")):
         return None
-    c.update({k: v for k, v in _json(STATE).items() if k in ("addon", "look") and isinstance(v, str)})
+    state = _json(STATE)
+    c.update({k: v for k, v in state.items() if k in ("addon", "look") and isinstance(v, str)})
+    c["with"] = {a: [x for x in v if isinstance(x, str)] for a, v in state["with"].items() if isinstance(v, list)} if isinstance(state.get("with"), dict) else {}
+    c["dim"] = state.get("dim") is True
     return c
 
 
-def remember(addon, look):
-    _write(STATE, {"addon": addon, "look": look})
+def remember(addon, look, extras, dim):
+    """`extras`: {addon: what it's shown with}."""
+    _write(STATE, {"addon": addon, "look": look, "with": {a: v for a, v in extras.items() if v}, "dim": dim})
 
 
 def save(b):

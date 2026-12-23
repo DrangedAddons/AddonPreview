@@ -1,6 +1,7 @@
 """Drives addons through the real input path, without a browser. Reads game files only.
     python tests/run.py            everything, in parallel
-    python tests/run.py input      one part: input, reload, edit, lua, save:<addon>, look:<name>, open:<addon>"""
+    python tests/run.py input      one part: input, reload, edit, lua, save:<addon>, look:<name>, open:<addon>, with:<addon>+<what it's shown with>
+(save: takes a + part too)"""
 import json
 import os
 import subprocess
@@ -9,18 +10,19 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 LOOKS = ["default", "eui", "forever", "blizzard", "classic", "none"]
-SAVES = ["GearList", "LootLedger", "CraftRoute", "CrateCost", "OST", "Launchpad"]
+SAVES = ["GearList", "LootLedger", "CraftRoute", "CrateCost", "OST", "Launchpad", "DailyReals", "GearList+@Mail"]
 ADDONS = ["LootLedger", "CraftRoute", "CrateCost", "OST", "QuestGold", "Launchpad", "DrangedHub"]
+WITH = ["DailyReals", "AttuneTier05", "CrateCost+@AuctionHouse", "GroupHost+@GroupFinder", "GearList+@Mail", "QuestGold+@WorldMap", "WebbyFrames+@group:5"]
 
 
 class Driver:
-    def __init__(self, addon, look="default"):
+    def __init__(self, addon, look="default", extras=()):
         from assets import Assets
         from host import Session, to_py
         with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
             cfg = json.load(f)
         self.to_py, self.scene = to_py, []
-        self.s = Session(Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"]), cfg, addon, look)
+        self.s = Session(Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"]), cfg, addon, look, extras=extras)
 
     def go(self, *events, ticks=4):
         for i in range(ticks):
@@ -254,19 +256,29 @@ def test_save(addon):
     import shutil
     import tempfile
     import server
-    from host import to_py
+    from host import dependencies, read_toc, to_py
+    addon, _, extra = addon.partition("+")
     A = server.APP
     A.start()
-    A.addon = addon
+    A.addon, A.look, A.extras = addon, "default", {addon: [extra] if extra else []}     # whatever you last had open
     real, acc = server.ASSETS.flavor, server.CFG["account"]
     tmp = tempfile.mkdtemp()
     try:
         flavor = os.path.join(tmp, "game")
-        shutil.copytree(os.path.join(real, "Interface", "AddOns", addon), os.path.join(flavor, "Interface", "AddOns", addon), ignore=shutil.ignore_patterns(".git"))
+        copy, copied = [addon], set()
+        while copy:
+            a = copy.pop()
+            src = os.path.join(real, "Interface", "AddOns", a)
+            if a in copied or not os.path.isdir(src):
+                continue
+            copied.add(a)
+            shutil.copytree(src, os.path.join(flavor, "Interface", "AddOns", a), ignore=shutil.ignore_patterns(".git"))
+            copy += dependencies(read_toc(os.path.join(real, "Interface", "AddOns"), a) or "", False)
         sv = os.path.join("WTF", "Account", acc, "SavedVariables")
         os.makedirs(os.path.join(flavor, sv))
-        if os.path.isfile(os.path.join(real, sv, addon + ".lua")):
-            shutil.copy(os.path.join(real, sv, addon + ".lua"), os.path.join(flavor, sv))
+        for a in copied:
+            if os.path.isfile(os.path.join(real, sv, a + ".lua")):
+                shutil.copy(os.path.join(real, sv, a + ".lua"), os.path.join(flavor, sv))
         server.ASSETS.flavor, server.ADDONS, server.DATA = flavor, os.path.join(flavor, "Interface", "AddOns"), os.path.join(tmp, "data")
 
         def ends(raw):      # (has CRLF, has bare LF)
@@ -283,7 +295,8 @@ def test_save(addon):
         A.reload()
         d = Driver.__new__(Driver)
         d.to_py, d.scene, d.s = to_py, [], A.session
-        d.go(["slash", d.s.commands()[0][0][1]])
+        for name in [c[1] for c in d.s.commands()[0]][:2 if extra else 1]:
+            d.go(["slash", name], ticks=8)
         E, rnd, before = d.s.E, random.Random(addon), files()
         errors = len(d.errors())
         spots = [(e["x"] + e["runs"][0][0] * e["s"] + 3, e["y"] - e["z"] * e["s"] / 2) for e in d.scene if e["k"] == "s" and e["runs"]]
@@ -331,7 +344,7 @@ def test_save(addon):
             assert ends(before[n]) == ends(after[n]), "line endings"
         from saver import same
         a, b = json.loads(to_py(want)), json.loads(to_py(A.session.E.Snapshot()))
-        wrong = [(a.get(k), b.get(k)) for k in a if k not in b or not same(a[k][1:], b[k][1:])]
+        wrong = [(a.get(k), b.get(k)) for k in a if k not in b or not same(a[k][2:], b[k][2:])]
         assert not wrong and len(a) == len(b), "%d pieces differ after the save: %s" % (len(wrong), wrong[:2])
         assert len(A.session.problems()) <= errors, A.session.problems()
         left = len(A.edit_state()["changes"])
@@ -351,7 +364,7 @@ def test_save(addon):
         assert files() == before, "undo didn't restore the files"
         assert len(A.edit_state()["changes"]) >= left and A.doc and not A.edit_state()["saved"], "undo brings the edits back"
         b = json.loads(to_py(A.session.E.Snapshot()))
-        assert all(same(a[k][1:], b[k][1:]) for k in a), "the preview after undo"
+        assert all(same(a[k][2:], b[k][2:]) for k in a), "the preview after undo"
         # a file that changed after the check isn't written over
         A.plan_save()
         while not A.plan.ready:
@@ -376,6 +389,35 @@ def test_open(addon, look="default"):
     assert not d.errors(), d.errors()[0]
 
 
+def test_with(addon):
+    """An addon with what it's shown with: opens clean, the same every time, and only its own pieces can be changed."""
+    from host import to_py
+    addon, _, extra = addon.partition("+")
+    seen = []
+    for _ in range(2):
+        d = Driver(addon, extras=[extra] if extra else [])
+        cmd = "/wf" if addon == "WebbyFrames" else d.s.commands()[0][0][1]
+        d.go(["slash", cmd], ticks=8)
+        assert not d.errors(), d.errors()[0]
+        seen.append(sorted(d.texts()))
+    assert len(d.scene) > 40, "only %d things drawn" % len(d.scene)
+    assert seen[0] == seen[1], "not the same twice"
+    E, mine, others = d.s.E, 0, 0
+    for e in d.scene:       # everything on screen that can be picked
+        x, y = (e["x"] + e["runs"][0][0] * e["s"] + 3, e["y"] - e["z"] * e["s"] / 2) if e["k"] == "s" and e["runs"] else ((e["r"][0] + e["r"][2]) / 2, (e["r"][1] + e["r"][3]) / 2) if "r" in e else (None, None)
+        p = x is not None and json.loads(to_py(E.PickAt(x, y, True)) or "null")
+        if not p:
+            continue
+        src = [str(v) for v in dict(E.byID[p["id"]].src or {}).values()]
+        if any(v.startswith(addon + "/") for v in src):
+            mine += not p["locked"]
+        else:
+            others += 1
+            assert p["locked"], ("someone else's piece can be changed", p.get("name"), src)
+    print("  ", addon, extra, len(d.scene), "drawn,", mine, "own,", others, "locked")
+    return mine, others
+
+
 def main():
     if len(sys.argv) > 1:
         kind, _, arg = sys.argv[1].partition(":")
@@ -389,6 +431,8 @@ def main():
             test_lua()
         elif kind == "save":
             test_save(arg)
+        elif kind == "with":
+            test_with(arg)
         elif kind == "look":
             test_open("GearList", arg)
         elif kind == "open":
@@ -396,14 +440,21 @@ def main():
         else:
             sys.exit("no test called " + sys.argv[1])
         return
-    names = ["input", "reload", "edit", "lua"] + ["save:" + a for a in SAVES] + ["look:" + k for k in LOOKS] + ["open:" + a for a in ADDONS]
+    names = ["input", "reload", "edit", "lua"] + ["save:" + a for a in SAVES] + ["with:" + a for a in WITH] + ["look:" + k for k in LOOKS] + ["open:" + a for a in ADDONS]
     failed = 0
-    while names:
-        batch, names = names[:8], names[8:]
-        for n, p in [(n, subprocess.Popen([sys.executable, __file__, n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)) for n in batch]:
-            out = p.communicate()[0].decode("utf-8", "replace").strip()
+    from concurrent.futures import ThreadPoolExecutor
+    from assets import Assets
+    from standin import known_globals
+    import assets
+    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
+        cfg = json.load(f)
+    Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"])      # the shared index once, not once a part
+    known_globals(os.path.join(assets.CACHE, "blizz"), assets.CACHE)
+    run = lambda n: subprocess.run([sys.executable, __file__, n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    with ThreadPoolExecutor(max(2, min(12, (os.cpu_count() or 4) // 2))) as pool:
+        for n, p in zip(names, pool.map(run, names)):
             failed += p.returncode != 0
-            print("ok  " if p.returncode == 0 else "FAIL", n, "" if p.returncode == 0 else out[-600:])
+            print("ok  " if p.returncode == 0 else "FAIL", n, "" if p.returncode == 0 else p.stdout.decode("utf-8", "replace").strip()[-600:], flush=True)
     sys.exit(1 if failed else 0)
 
 

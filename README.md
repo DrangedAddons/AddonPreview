@@ -8,6 +8,8 @@ It runs the addon's own code with the game's own art and fonts, read from your i
 
 - **Use** mode: hover, click, drag, scroll and type as in the game.
 - **Edit** mode (F2): click a piece to select it, drag it to move it, or drag a handle to resize it. Arrow keys nudge by 1, with Shift by 10. Esc selects the piece around it, and a double-click picks the text inside a button.
+- **Show with**: adds the game's Auction House, Mail, Group Finder or World Map, other addons, and a party or raid around you. Addons yours requires are always there.
+- **Dim others** fades everything that isn't your addon. Other pieces work when clicked but can't be changed.
 - The panel on the right changes position, size, text, font, colour and opacity.
 - When one line of code makes many pieces, such as the rows of a list, a change covers all of them. Untick "Change all" for just one.
 - **Save** (Ctrl+S) writes your changes into the addon's Lua. It shows the exact lines first, and you tick the ones you want.
@@ -25,7 +27,8 @@ The old files are kept, and **Undo last save** puts them back. Your saved settin
 
 ## What it can't show
 
-- Item stats, spell text, quests, live prices and other players: that data comes from the game's servers.
+- Item stats, spell text and quests: that data comes from the game's servers. Auctions, letters, groups and players are made up.
+- EllesmereUI's raid frames, which the game hands out one per player.
 - 3D models and some portraits.
 - The game's combat restrictions. Code the game would block in combat still works here.
 
@@ -36,11 +39,12 @@ The old files are kept, and **Undo last save** puts them back. Your saved settin
 
 Needs the .NET 10 SDK, and Python 3.13 with `lupa` and `Pillow`. The result is one `AddonPreview.exe` that installs itself.
 
+- `windows.py`, `standin.py`: the game's windows it can open, and made-up items, prices and players
 - `engine/`: the frame engine, templates, drawing and input, editing, and the game's functions
 - `host.py`, `server.py`, `settings.py`, `web/`: runs the addon and serves the page
 - `saver.py`, `luasource.py`: turn changes into Lua edits and check them
 - `casc.py`, `db2.py`, `assets.py`, `textlayout.py`: game files, tables, textures and text measuring
 - `profiles/<Addon>.lua`: made-up game state for one addon, such as worn items and prices
 - `app/`: the Windows app, installer and updater
-- `tests/run.py`: input, reload, editing, saving to scratch copies, every look, and eight addons
+- `tests/run.py`: input, reload, editing, saving to scratch copies, every look, and addons together with others and the game's windows
 - `AddonPreview.exe --selftest <folder>`: runs the page unseen with the scripts in a folder and saves pictures

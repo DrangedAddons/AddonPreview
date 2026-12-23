@@ -222,6 +222,7 @@ function E.Scene()
             local f, r = order[e.f], e.r
             local s = f.s
             local a = (r.ignoreParentAlpha and 1 or f.a) * r.alpha
+            if E.dim and not E.Own(r) and f.st < 8 then a = a * E.dim end
             local js
             if r.kind == "FontString" then
                 local dx, dy
@@ -232,7 +233,7 @@ function E.Scene()
         end
         for i = from, to do
             local f = order[i]
-            if f.s.kind == "EditBox" and f.a > 0.001 and Rect(f.s) then EditJSON(f.s, f.a, f.clip, out) end
+            if f.s.kind == "EditBox" and f.a > 0.001 and Rect(f.s) then EditJSON(f.s, E.dim and not E.Own(f.s) and f.a * E.dim or f.a, f.clip, out) end
         end
         list = {}
     end
@@ -581,7 +582,7 @@ local function Sizes()      -- OnSizeChanged, for whatever ended up a different 
         local order = Collect()
         for _, f in ipairs(order) do
             local s = f.s
-            if s.scripts and s.scripts.OnSizeChanged or s.scrollChild then
+            if s.scripts and s.scripts.OnSizeChanged or s.builtin and s.builtin.OnSizeChanged or s.scrollChild then
                 local l, t, r, b = Rect(s)
                 if l then
                     local es = EffScale(s)
@@ -668,12 +669,39 @@ local function Label(s)
     return ""
 end
 E.Label = Label
-local function FromAddon(s) return s.src and #s.src > 0 end
+-- Made by the addon being worked on, not by the ones shown with it? Something a shared
+-- function made for it, on one of its own frames, counts.
+function E.Own(s)
+    local src = s.src
+    if not src or not src[1] then return false end
+    if not E.ownPrefix then return true end
+    if s.own ~= nil then return s.own end
+    local own = src[1]:sub(1, #E.ownPrefix) == E.ownPrefix
+    if not own and s.parent and E.Own(s.parent) then
+        for i = 2, #src do own = own or src[i]:sub(1, #E.ownPrefix) == E.ownPrefix end
+    end
+    s.own = own
+    return own
+end
+local function FromAddon(s) return s.src and #s.src > 0 or E.gameWindows[s] end
+E.gameWindows = {}      -- the game's own windows on show
+-- Frames of yours, and what they sit in; of the rest, just the window itself.
+local function HasOwn(s, seen)
+    if seen[s] ~= nil then return seen[s] end
+    local yes = E.Own(s)
+    for _, list in ipairs({ s.regions or {}, s.children or {} }) do
+        for _, c in ipairs(list) do if HasOwn(c, seen) then yes = true end end
+    end
+    seen[s] = yes
+    return yes
+end
 function E.Tree()
     local out = {}
+    local seen, mixed = {}, E.ownPrefix and E.others
     local function Walk(s, depth)
+        if mixed and depth > 0 and not HasOwn(s, seen) then return end
         byID[s.id] = s
-        out[#out + 1] = format('[%d,%d,%s,%s,%d]', s.id, depth, Q(s.intrinsic or s.kind), Q(Label(s)), Visible(s) and 1 or 0)
+        out[#out + 1] = format('[%d,%d,%s,%s,%d,%d]', s.id, depth, Q(s.intrinsic or s.kind), Q(Label(s)), Visible(s) and 1 or 0, (not mixed or E.Own(s)) and 1 or 0)
         if s.isFrame then
             for _, r in ipairs(s.regions) do if not r.editText then Walk(r, depth + 1) end end
             for _, c in ipairs(s.children) do Walk(c, depth + 1) end
@@ -735,14 +763,27 @@ function E.PickAt(x, y, whole)
     return E.Describe(s.id)
 end
 -- The biggest addon window on screen: what "Fit" fits.
+-- What Fit shows: the largest window; shown with others, all of yours and the game's.
 function E.MainRect()
-    local best, area
+    local best, area, main
     for _, c in ipairs(E.root.children) do
         if FromAddon(c) and Visible(c) then
             local l, t, r, b = Rect(c)
             local a = l and (r - l) * (t - b) or 0
-            if a > (area or 0) and r - l < E.screenW * 0.98 then best, area = { l, t, r, b }, a end
+            if a > (area or 0) and r - l < E.screenW * 0.98 then best, area, main = { l, t, r, b }, a, c end
         end
+    end
+    if best and E.others then
+        local function Join(list, least)
+            for _, c in ipairs(list) do
+                local l, t, r, b = Rect(c)
+                if l and c ~= main and FromAddon(c) and (E.Own(c) or E.gameWindows[c]) and Visible(c) and (r - l) * (t - b) > area * least and r - l < E.screenW * 0.98 then
+                    best = { math.min(best[1], l), math.max(best[2], t), math.max(best[3], r), math.min(best[4], b) }
+                end
+            end
+        end
+        Join(E.root.children, .1)
+        Join(main.children, .03)
     end
     return best and format("[%.3f,%.3f,%.3f,%.3f]", unpack(best)) or "null"
 end

@@ -24,6 +24,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;outline-offset:-1px}
 #lines .error{color:#ff8f87}#lines .n{color:var(--dim)}
 .row{display:flex;gap:6px;padding:1px 8px;white-space:nowrap;cursor:default}
 .row:hover{background:#30333a}.row.sel{background:var(--sel)}.row.off{color:#70747c}
+.row.theirs{font-style:italic;color:var(--dim)}
 .row i{font-style:normal;color:var(--dim)}.row b{font-weight:400;width:9px;cursor:pointer;color:var(--dim)}
 table{border-collapse:collapse;width:100%}td{padding:2px 8px;vertical-align:top;border-bottom:1px solid #2e3035;overflow-wrap:anywhere;user-select:text}td:first-child{color:var(--dim);white-space:nowrap}
 button:disabled{color:#6d717a;background:#2a2c31;border-color:#383a40}
@@ -36,6 +37,8 @@ dialog .item{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 6px;mar
 .item input{margin:2px 0 0}.item b{font-weight:600}.item .warn{color:#f0b64e}.item.no{color:var(--dim)}
 .code{font:12px/1.45 Consolas,monospace;margin-top:5px;overflow-x:auto;white-space:pre;user-select:text}.code .at{color:var(--dim)}.code .del{background:#4a2528;color:#ffc9c5}.code .add{background:#1f3d2b;color:#bff0cd}.code div{width:max-content;min-width:100%;padding:0 5px}
 .n{color:var(--dim)}#snote{margin:10px 0 4px}#sfail{color:#ff8f87;margin:4px 0 8px}#sfail:empty{display:none}
+#withmenu{position:absolute;z-index:5;width:290px;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid #474a52;border-radius:6px;padding:8px 0;box-shadow:0 6px 20px #0008}
+#withmenu h2{font-size:12px;font-weight:600;margin:8px 12px 3px}#withmenu h2:first-child{margin-top:2px}#withmenu label{display:flex;gap:7px;align-items:center;padding:3px 12px}#withmenu label:hover{background:#30333a}#withmenu .n{margin-left:auto}#withmenu select{margin:2px 12px;width:calc(100% - 24px)}
 .hint{padding:8px;color:var(--dim)}
 .crumbs{display:flex;flex-wrap:wrap;gap:3px;padding:6px 8px}.crumbs button{padding:1px 6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scope{display:flex;gap:6px;align-items:center;padding:4px 8px 8px}
@@ -53,6 +56,7 @@ details{border-top:1px solid var(--line)}summary{padding:6px 8px;color:var(--dim
 <div id="bar">
  <select id="addon" title="Addon"></select>
  <select id="look" title="Look"><option value="default">Default look</option><option value="eui">EllesmereUI look</option><option value="forever">Forever look</option><option value="blizzard">Blizzard look</option><option value="classic">Classic look</option><option value="none">No EllesmereUI</option></select>
+ <button id="with" title="Show your addon together with other addons and the game's windows" aria-haspopup="true" aria-expanded="false">Show with</button><button id="dim" title="Fade everything that isn't part of your addon" hidden>Dim others</button>
  <span class="sep"></span><span id="cmds" style="display:contents"></span><input id="slash" placeholder="/command" list="slashes" aria-label="Slash command"><datalist id="slashes"></datalist>
  <span class="sep"></span><button id="use" class="on" title="Clicks go to the addon">Use</button><button id="edit" title="Clicks select a piece of the window to move, resize or change (F2)">Edit</button>
  <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button><button id="redo" title="Redo (Ctrl+Y)" disabled>Redo</button><button id="orig" title="Show the window without your changes" disabled>Original</button>
@@ -67,6 +71,7 @@ details{border-top:1px solid var(--line)}summary{padding:6px 8px;color:var(--dim
 <div class="split h" data-v="log"></div>
 <div class="panel" id="log"><div id="tabs"></div><div id="lines"></div></div>
 </div>
+<div id="withmenu" hidden></div>
 <dialog id="settings"><form method="dialog">
  <h1>App settings</h1>
  <label>Game folder<input name="game_dir" spellcheck="false"></label>
