@@ -1,7 +1,7 @@
 """Drives addons through the real input path, without a browser. Reads game files only.
     python tests/run.py            everything, in parallel
     python tests/run.py input      one part: input, reload, edit, lua, save:<addon>, look:<name>, open:<addon>, with:<addon>+<what it's shown with>
-(save: takes a + part too)"""
+(save: takes a + part too, and save:, open: and with: take another version in front, such as open:wow_anniversary/Attune)"""
 import json
 import os
 import subprocess
@@ -14,13 +14,28 @@ SAVES = ["GearList", "LootLedger", "CraftRoute", "CrateCost", "OST", "Launchpad"
 ADDONS = ["LootLedger", "CraftRoute", "CrateCost", "OST", "QuestGold", "Launchpad", "DrangedHub"]
 WITH = ["DailyReals", "AttuneTier05", "CrateCost+@AuctionHouse", "GroupHost+@GroupFinder", "GearList+@Mail", "QuestGold+@WorldMap", "WebbyFrames+@group:5"]
 
+OTHERS = ["open:wow_anniversary/Attune", "with:wow_anniversary/Attune+@Mail", "with:wow_classic_era/Auctionator+@AuctionHouse", "open:wow/MountChores", "with:wow/MountChores+@WorldMap", "save:wow/MountChores"]
+version = "wowf"        # Forever, whichever version you have open
+
+
+def load_config():
+    import settings
+    return settings.load(version)
+
+
+def installed(part):
+    """Whether this PC has the version and the addon a part is about."""
+    from flavors import installed as builds
+    v, _, addon = part.partition(":")[2].partition("/")
+    cfg = __import__("settings").load(v)
+    return any(b["id"] == v and b["ready"] for b in builds(cfg["game_dir"])) and os.path.isdir(os.path.join(cfg["game_dir"], cfg["flavor_dir"], "Interface", "AddOns", addon.partition("+")[0]))
+
 
 class Driver:
     def __init__(self, addon, look="default", extras=()):
         from assets import Assets
         from host import Session, to_py
-        with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
-            cfg = json.load(f)
+        cfg = load_config()
         self.to_py, self.scene = to_py, []
         self.s = Session(Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"]), cfg, addon, look, extras=extras)
 
@@ -93,7 +108,7 @@ def test_input():
 
 def test_reload():
     from server import APP
-    APP.start()
+    APP.start("wowf")
     gen = APP.gen
     APP.checked = 0
     APP.tick({"gen": gen, "events": []})
@@ -109,7 +124,7 @@ def test_edit():
     import server
     from host import to_py
     A = server.APP
-    A.start()
+    A.start(version)
     server.DATA = tempfile.mkdtemp()
     A.addon = "GearList"
     A.open_edits()
@@ -259,7 +274,7 @@ def test_save(addon):
     from host import dependencies, read_toc, to_py
     addon, _, extra = addon.partition("+")
     A = server.APP
-    A.start()
+    A.start(version)
     A.addon, A.look, A.extras = addon, "default", {addon: [extra] if extra else []}     # whatever you last had open
     real, acc = server.ASSETS.flavor, server.CFG["account"]
     tmp = tempfile.mkdtemp()
@@ -273,7 +288,7 @@ def test_save(addon):
                 continue
             copied.add(a)
             shutil.copytree(src, os.path.join(flavor, "Interface", "AddOns", a), ignore=shutil.ignore_patterns(".git"))
-            copy += dependencies(read_toc(os.path.join(real, "Interface", "AddOns"), a) or "", False)
+            copy += dependencies(read_toc(os.path.join(real, "Interface", "AddOns"), a, server.ASSETS.game) or "", False)
         sv = os.path.join("WTF", "Account", acc, "SavedVariables")
         os.makedirs(os.path.join(flavor, sv))
         for a in copied:
@@ -419,8 +434,11 @@ def test_with(addon):
 
 
 def main():
+    global version
     if len(sys.argv) > 1:
         kind, _, arg = sys.argv[1].partition(":")
+        if "/" in arg:
+            version, _, arg = arg.partition("/")
         if kind == "input":
             test_input()
         elif kind == "reload":
@@ -440,16 +458,14 @@ def main():
         else:
             sys.exit("no test called " + sys.argv[1])
         return
-    names = ["input", "reload", "edit", "lua"] + ["save:" + a for a in SAVES] + ["with:" + a for a in WITH] + ["look:" + k for k in LOOKS] + ["open:" + a for a in ADDONS]
+    names = ["input", "reload", "edit", "lua"] + ["save:" + a for a in SAVES] + ["with:" + a for a in WITH] + ["look:" + k for k in LOOKS] + ["open:" + a for a in ADDONS] + [p for p in OTHERS if installed(p)]
     failed = 0
     from concurrent.futures import ThreadPoolExecutor
     from assets import Assets
     from standin import known_globals
-    import assets
-    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
-        cfg = json.load(f)
-    Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"])      # the shared index once, not once a part
-    known_globals(os.path.join(assets.CACHE, "blizz"), assets.CACHE)
+    cfg = load_config()
+    a = Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"])      # the shared index once, not once a part
+    known_globals(a.blizz, a.cache, a.game)
     run = lambda n: subprocess.run([sys.executable, __file__, n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     with ThreadPoolExecutor(max(2, min(12, (os.cpu_count() or 4) // 2))) as pool:
         for n, p in zip(names, pool.map(run, names)):

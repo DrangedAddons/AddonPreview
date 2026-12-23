@@ -69,7 +69,6 @@ public static class AppUpdater
     public static async Task<AppRelease?> CheckAsync(bool includeBeta)
     {
         using var response = await Http.GetAsync($"https://api.github.com/repos/{AppInfo.Repo}/releases?per_page=20");
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null; // repo not reachable yet
         response.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 

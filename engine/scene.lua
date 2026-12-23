@@ -1,5 +1,6 @@
 -- Turns the frames into a list of quads and texts for the browser to draw,
 -- and mouse and keyboard input from the browser into widget scripts.
+local getinfo = debug.getinfo       -- addons use the name debug for their own things
 local HOST, E = HOST, ENGINE
 local Rect, EffScale, Visible, Fire, FP = E.Rect, E.EffScale, E.Visible, E.Fire, E.FP
 local max, min, floor, sort, concat, format = math.max, math.min, math.floor, table.sort, table.concat, string.format
@@ -745,7 +746,7 @@ function E.Describe(id)
         sort(names)
         for _, k in ipairs(names) do
             local fn = s.scripts[k].main
-            local i = fn and debug.getinfo(fn, "S")
+            local i = fn and getinfo(fn, "S")
             local f = i and i.source:match("^@Interface/AddOns/(.+)$")
             Add(k, f and (f .. ":" .. i.linedefined) or "yes")
         end

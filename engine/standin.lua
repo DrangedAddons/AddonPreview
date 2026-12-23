@@ -34,7 +34,7 @@ function S.Player(n)        -- 1, 2, 3...: always the same person
     if n > #FIRST then name = name:sub(1, 5) .. FIRST[(n * 7) % #FIRST + 1]:sub(-4) end
     local role = (class ~= "WARRIOR" or n % 10 == 1) and c[3] or "DAMAGER"
     p = { n = n, name = name, class = class, className = c[1], classID = c[2], role = role, spec = role == c[3] and c[4] or c[5], race = RACE[side][class],
-        level = math.max(1, math.min(60, me.level - (me.level >= 60 and n % 7 == 0 and 2 or me.level < 60 and n % 5 or 0))), sex = n % 2 + 2,
+        level = math.max(1, math.min(E.P.maxLevel, me.level - (me.level >= E.P.maxLevel and n % 7 == 0 and 2 or me.level < E.P.maxLevel and n % 5 or 0))), sex = n % 2 + 2,
         guid = ("Player-1-%08X"):format(n + 4096), zone = side == "Alliance" and n % 8 == 0 and "Ironforge" or ZONES[n % #ZONES + 1], online = n % 6 ~= 5,
         health = 3000 + Hash(n, 3000), rank = n == 1 and 0 or n < 5 and 1 or n < 30 and 2 or 3 }
     p.now = floor(p.health * (n % 4 == 3 and 0.55 or n % 5 == 2 and 0.8 or 1))
@@ -53,6 +53,13 @@ local function Nothing(label, name)
 end
 function E.KnownGlobals()
     E.canFetch = true
+    for _, n in ipairs(HOST.names("tooltip")) do if E.Tooltip[n] == nil then E.Tooltip[n] = Nothing("GameTooltip:" .. n, n) end end
+    -- In the client, but used by none of Blizzard's own files.
+    for n in ("IsMounted MuteSoundFile UnmuteSoundFile BNSendGameData BNSendWhisper CombatLogGetCurrentEventInfo IsMouselooking MouselookStop GetCameraZoom IsEncounterInProgress GetShapeshiftForm"):gmatch("%S+") do
+        if rawget(_G, n) == nil and not HOST.known(n) then rawset(_G, n, Nothing(n, n)) end
+    end
+    local compartment = rawget(_G, "AddonCompartmentFrame")
+    if compartment and not compartment.RegisterAddon then compartment.RegisterAddon = function() end end
     local old = getmetatable(_G)
     local seen = {}
     setmetatable(_G, { __index = function(t, k)
@@ -77,6 +84,14 @@ function E.KnownGlobals()
                 f:Hide()
                 f[0].placeholder, f[0].src = true, nil
                 for m in mixins:gmatch("[^,%s]+") do if type(_G[m]) == "table" then for n, v in pairs(_G[m]) do if rawget(f, n) == nil then f[n] = v end end end end
+                rawset(t, k, f)
+                if type(f.OnLoad) == "function" then       -- sets up the lists its other functions use; the rest of it may not be here
+                    local muted = E.muted
+                    E.muted = true
+                    pcall(f.OnLoad, f)
+                    E.muted = muted
+                    f:Hide()
+                end
                 E.NoteUse(k)
                 return f
             end
@@ -201,6 +216,38 @@ function E.Standins()
         "INVTYPE_HAND", "INVTYPE_FINGER", "INVTYPE_TRINKET", "INVTYPE_WEAPON", "INVTYPE_SHIELD", "INVTYPE_RANGED", "INVTYPE_CLOAK", "INVTYPE_2HWEAPON", "INVTYPE_BAG", "INVTYPE_TABARD",
         "INVTYPE_ROBE", "INVTYPE_WEAPONMAINHAND", "INVTYPE_WEAPONOFFHAND", "INVTYPE_HOLDABLE", "INVTYPE_AMMO", "INVTYPE_THROWN", "INVTYPE_RANGEDRIGHT", "INVTYPE_QUIVER", "INVTYPE_RELIC" }
     I.GetItemInventorySlotInfo = function(v) return SLOTS[v] and (rawget(_G, SLOTS[v]) or SLOTS[v]) end
+
+    -- The auction house of the classic clients: pages of 50, asked for by number.
+    if E.P.classic then
+        local found, page = {}, 0
+        function CanSendAuctionQuery() return true, true end
+        function QueryAuctionItems(text, low, high, at, _, quality, _, _, filters)
+            local classes = {}
+            for _, f in ipairs(filters or {}) do classes[#classes + 1] = { f.classID, f.subClassID, f.inventoryType } end
+            local qualities = {}
+            if quality and quality > 0 then for q = quality, 5 do qualities[#qualities + 1] = q end end
+            found, page = S.Items({ text = text or "", classes = classes, qualities = qualities, low = tonumber(low) or 0, high = tonumber(high) or 0, limit = 200 }), at or 0
+            Later(0.15, "AUCTION_ITEM_LIST_UPDATE")
+        end
+        local function At(list, i) return list == "list" and found[page * 50 + i] or nil end
+        function GetNumAuctionItems(list) if list ~= "list" then return 0, 0 end return max(0, min(50, #found - page * 50)), #found end
+        function GetAuctionItemInfo(list, i)
+            local id = At(list, i)
+            local it = id and Item(id)
+            if not it then return end
+            local n = it.cls ~= 2 and it.cls ~= 4 and it.cls ~= 1 and it.cls ~= 9 and 1 + Hash(id, 20) or 1
+            local price, who = S.Price(id) * n, S.Player(Hash(id, 70) + 1).name
+            return it.name, it.icon, n, it.quality, true, it.level, "REQ_LEVEL_ABBR", floor(price * 0.8), 0, price, 0, false, nil, who, who, 0, id, true
+        end
+        function GetAuctionItemLink(list, i) local id = At(list, i); return id and Item(id).link end
+        function GetAuctionItemTimeLeft(list, i) return At(list, i) and 2 + Hash(i, 3) or nil end
+        function GetAuctionItemBattlePetInfo() end
+        function GetAuctionDeposit() return 0 end
+        function GetAuctionSellItemInfo() end
+        local picked = {}
+        function GetSelectedAuctionItem(list) return picked[list] or 0 end
+        function SetSelectedAuctionItem(list, i) picked[list] = i end
+    end
 
     -- Auction house. A browse searches the whole item table, so typing a name finds it.
     local AH = C_AuctionHouse
@@ -472,6 +519,11 @@ function E.Standins()
             local a, b, c, d
             if home then a, b, c, d = HOST.maprect(home, id) end
             if a then return CreateVector2D(a + (b - a) * at.x, c + (d - c) * at.y) end
+        end
+        M.GetWorldPosFromMapPos = function(id, at)
+            local x, y = at:GetXY()
+            local continent, wx, wy = HOST.mapworld(id, x, y)
+            return continent or 0, CreateVector2D(wx or 0, wy or 0)
         end
         M.GetMapWorldSize = function(id) local a, b = HOST.mapsize(id); return a or 1000, b or 1000 end
         if C_GameRules then C_GameRules.GetGameRuleAsFrameStrata = function() return "UNKNOWN" end end

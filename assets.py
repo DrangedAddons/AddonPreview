@@ -1,6 +1,6 @@
 """Everything the preview reads out of the game install: textures, atlases, fonts,
 item names and icons, UI strings and Blizzard's UI source. All local, all read-only.
-Decoded files are kept in cache/ and rebuilt when the client is patched."""
+Decoded files are kept in cache/, a folder for each version of the game, and rebuilt when the client is patched."""
 import array
 import bisect
 import gc
@@ -15,6 +15,7 @@ import time
 from PIL import Image
 
 import dump_blizz
+import flavors
 from casc import Casc, path_hash
 from db2 import Table
 
@@ -41,11 +42,28 @@ class Assets:
     def __init__(self, game_dir, product, flavor_dir):
         self.game_dir, self.product = game_dir, product
         self.flavor = os.path.join(game_dir, flavor_dir)
+        version = flavors.builds(game_dir).get(product)
+        if not version:
+            raise OSError("%s has no game files. Install it from the Battle.net app first." % flavor_dir)
+        self.game = flavors.Game(version)
+        self.cache = os.path.join(CACHE, product)
+        self.blizz = os.path.join(self.cache, "blizz")
+        self._adopt_old_cache()
         self.lock = threading.Lock()
         self._store = None
         self._images = {}
-        os.makedirs(os.path.join(CACHE, "tex"), exist_ok=True)
+        for kind in ("tex", "fonts"):
+            os.makedirs(os.path.join(self.cache, kind), exist_ok=True)
         self._load_index()
+
+    def _adopt_old_cache(self):
+        """Before 0.4.0 only Forever was read, straight into cache/."""
+        if self.product != "wowf" or not os.path.isfile(os.path.join(CACHE, "index.pkl")) or os.path.isdir(self.cache):
+            return
+        os.makedirs(self.cache)
+        for name in ("tex", "fonts", "blizz", "globals.pkl", "index.pkl"):
+            if os.path.exists(os.path.join(CACHE, name)):
+                os.replace(os.path.join(CACHE, name), os.path.join(self.cache, name))
 
     # -- the install ----------------------------------------------------
     @property
@@ -69,7 +87,7 @@ class Assets:
         with open(os.path.join(self.game_dir, ".build.info")) as f:
             build = f.read()
         key = (INDEX_FORMAT, [ln for ln in build.splitlines() if ln.rstrip().endswith("|" + self.product) or self.product in ln.split("|")])
-        path = os.path.join(CACHE, "index.pkl")
+        path = os.path.join(self.cache, "index.pkl")
         if os.path.exists(path):
             with open(path, "rb") as f:
                 saved = pickle.load(f)
@@ -78,14 +96,15 @@ class Assets:
                 return
         print("Reading the game's tables (first run, or the client was patched)...")
         for kind in ("tex", "fonts"):
-            os.makedirs(os.path.join(CACHE, kind), exist_ok=True)
-            for name in os.listdir(os.path.join(CACHE, kind)):
-                os.remove(os.path.join(CACHE, kind, name))
+            for name in os.listdir(os.path.join(self.cache, kind)):
+                os.remove(os.path.join(self.cache, kind, name))
         ix = {"key": key}
         t = Table(self.store.read(MANIFEST))
         ix["paths"] = {(t.string(i, 0) + t.string(i, 1)).upper(): i for i in t.rows}
         sheets = Table(self.store.read(ATLAS))
-        sheet = {i: (sheets.get(i, 1), sheets.get(i, 3), sheets.get(i, 4)) for i in sheets.rows}
+        # The classic clients keep older layouts of a few tables: told apart by how many fields they have.
+        a, b, c = (0, 1, 2) if sheets.fields == 4 else (1, 3, 4)
+        sheet = {i: (sheets.get(i, a), sheets.get(i, b), sheets.get(i, c)) for i in sheets.rows}
         t = Table(self.store.read(ATLAS_MEMBER))
         ix["atlas"] = {}
         for i in t.rows:
@@ -95,16 +114,16 @@ class Assets:
                 w, h = t.get(i, 10) or t.get(i, 3), t.get(i, 11) or t.get(i, 4)
                 ix["atlas"][t.string(i, 0).lower()] = (s[0], s[1], s[2], *box, w, h)
         t = Table(self.store.read(ITEM))
-        ix["items"] = {i: (t.get(i, 0), t.get(i, 1), t.get(i, 7)) for i in t.rows}
+        icon = 10 if t.fields == 21 else 7
+        ix["items"] = {i: (t.get(i, 0), t.get(i, 1), t.get(i, icon)) for i in t.rows}
         t = Table(self.store.read(ITEM_SPARSE))
         ix["sparse"] = {}
+        quality, slot, level = (383, 382, 385) if t.fields == 74 else (300, 299, 298)       # bytes after the name
         for i in t.rows:
             try:
                 (_, _, _, _, name), end = t.inline_strings(i, 0, 5) if t.rows[i][0][:4] == b"\0\0\0\0" else ((0, 0, 0, 0, ""), 0)
                 rec = t.rows[i][0]
-                # Fixed-width fields follow the name; the last bytes are level, slot, quality.
-                at = end + 2568 // 8 - 20
-                ix["sparse"][i] = (name, rec[at - 5 + 4], rec[at - 5 + 3], rec[at - 5 + 2])
+                ix["sparse"][i] = (name, rec[end + quality], rec[end + slot], rec[end + level])
             except (ValueError, IndexError):
                 pass
         t = Table(self.store.read(STRINGS))
@@ -113,7 +132,7 @@ class Assets:
         ix["colors"] = {t.string(i, 0): "%08x" % (t.get(i, 1) & 0xFFFFFFFF) for i in t.rows}
         self._load_world(ix)
         ix["ids"] = array.array("I", sorted(self.store.root))
-        n, missing = dump_blizz.dump(self.store, os.path.join(CACHE, "blizz"))
+        n, missing = dump_blizz.dump(self.store, self.blizz, self.game)
         print("  %d textures, %d atlas pieces, %d items, %d strings, %d UI source files"
               % (len(ix["paths"]), len(ix["atlas"]), len(ix["items"]), len(ix["strings"]), n))
         with open(path, "wb") as f:
@@ -133,8 +152,9 @@ class Assets:
             t = T(ACTIVITY_GROUP)
             ix["activity_groups"] = {i: (t.string(i, 0), t.get(i, 2)) for i in t.rows}
             t = T(ACTIVITY)
-            ix["activities"] = {i: {"name": t.string(i, 0), "group": t.get(i, 3), "order": t.get(i, 4), "category": t.get(i, 5), "map": t.get(i, 9),
-                                    "difficulty": t.get(i, 10), "size": t.get(i, 13), "display": t.get(i, 14), "low": t.get(i, 17), "high": t.get(i, 18)} for i in t.rows}
+            k = 1 if t.fields == 20 else 0      # no ID column in the older layout
+            ix["activities"] = {i: {"name": t.string(i, 0), "group": t.get(i, 3 - k), "order": t.get(i, 4 - k), "category": t.get(i, 5 - k), "map": t.get(i, 9 - k),
+                                    "difficulty": t.get(i, 10 - k), "size": t.get(i, 13 - k), "display": t.get(i, 14 - k), "low": t.get(i, 17 - k), "high": t.get(i, 18 - k)} for i in t.rows}
             tiles, overlay_tiles, layers, overlays = {}, {}, {}, {}
             t = T(MAP_ART_TILE)
             for i in t.rows:
@@ -215,7 +235,7 @@ class Assets:
         """The piece the client draws for an atlas name, and whether it's double size.
         Forever's own art sits beside retail's under a -c60 suffix and wins; 2x art wins over 1x."""
         at, name = self.index["atlas"], name.lower()
-        for base in (name + "-c60", name):
+        for base in (name + "-c60", name) if self.game.name == "Camelot" else (name,):
             if base + "-2x" in at:
                 return at[base + "-2x"], True
             if base in at:
@@ -273,7 +293,7 @@ class Assets:
 
     def png(self, key):
         name = "".join(c if c.isalnum() else "_" for c in key)
-        path = os.path.join(CACHE, "tex", name + ".png")
+        path = os.path.join(self.cache, "tex", name + ".png")
         if key[0] != "a" and os.path.exists(path):
             with open(path, "rb") as f:
                 return f.read()
@@ -299,7 +319,7 @@ class Assets:
                 return fh.read()
         # The game's own: kept in the cache, and an empty file means there's no such font.
         name = "".join(c if c.isalnum() else "_" for c in path.upper())[:150]
-        kept = os.path.join(CACHE, "fonts", name)
+        kept = os.path.join(self.cache, "fonts", name)
         if not os.path.exists(kept):
             with self.lock:
                 fdid = self.store.by_hash.get(path_hash(path))

@@ -19,6 +19,12 @@ from host import Session, to_lua, to_py
 CFG = ASSETS = ADDONS = None
 
 
+def store():
+    """Where edits and backups go. Each version of the game has its own copy of an addon, so its own folder."""
+    version = CFG["version"] if CFG else settings.FIRST
+    return DATA if version == settings.FIRST else os.path.join(DATA, "versions", version)
+
+
 class App:
     """The one running session. Lua isn't thread-safe, so everything goes through the lock."""
 
@@ -33,23 +39,25 @@ class App:
         self.loading = "Starting..."        # shown on the page; "setup" asks for the settings first
         self.open_edits()
 
-    def start(self):
-        """Reads the config and the game's files. Slow the first time, so the page is served meanwhile."""
+    def start(self, version=None):
+        """Reads the config and one version's files. Slow the first time, so the page is served meanwhile."""
         global CFG, ASSETS, ADDONS
         try:
-            cfg = settings.load()
+            cfg = settings.load(version)
             if not cfg:
                 self.loading = "setup"
                 return
-            self.loading = "Reading the game's files. The first time takes about ten seconds."
+            self.loading = "Reading %s's files. The first time takes up to a minute." % cfg["label"]
             assets = Assets(cfg["game_dir"], cfg["product"], cfg["flavor_dir"])
             with self.lock:
+                self.stop_plan()
                 self.save_edits()
+                self.session = None
                 CFG, ASSETS, ADDONS = cfg, assets, os.path.join(assets.flavor, "Interface", "AddOns")
                 self.addon, self.look = cfg.get("addon") or "", cfg.get("look") or "default"
                 self.extras, self.dim = cfg["with"], cfg["dim"]
-                if not os.path.isdir(os.path.join(ADDONS, self.addon)) or not self.addon:
-                    self.addon = settings.first_addon(ADDONS) or ""
+                if not self.addon or not assets.game.toc(ADDONS, self.addon):
+                    self.addon = settings.first_addon(ADDONS, assets.game) or ""
                 self.open_edits()
                 self.loading = "Starting " + self.addon + "..."
                 self.reload()
@@ -58,10 +66,26 @@ class App:
             print("start:", type(e).__name__, e, file=sys.stderr)
             self.loading = "Couldn't read the game's files: %s" % e
 
+    def switch(self, version):
+        """Opens another version of the game, in the background."""
+        def run(before=CFG and CFG["version"]):
+            self.start(version)
+            if not self.loading:
+                self.remember()
+            elif before and before != version:      # back to where you were, saying why
+                why = self.loading
+                self.start(before)
+                self.error = why
+        self.loading = "Starting..."
+        threading.Thread(target=run, daemon=True).start()
+
+    def remember(self):
+        settings.remember(CFG["version"], self.addon, self.look, self.extras, self.dim)
+
     # -- edits ----------------------------------------------------------
     # The page's changes to the addon's windows. Kept beside the app, never in the addon.
     def edits_file(self):
-        return os.path.join(DATA, "edits", self.addon + ".json")
+        return os.path.join(store(), "edits", self.addon + ".json")
 
     def open_edits(self):
         self.doc, self.undo, self.redo, self.stroke, self.original, self.unsaved = [], [], [], None, False, 0
@@ -145,7 +169,7 @@ class App:
         if self.stroke is None and self.undo and json.loads(self.undo[-1]) == self.doc:
             self.undo.pop()
         out = {"undo": len(self.undo), "redo": len(self.redo), "original": self.original, "changes": json.loads(to_py(s.E.Changes())) if s else []}
-        _, last = saver.last_save(DATA, self.addon) if self.addon else (None, None)
+        _, last = saver.last_save(store(), self.addon) if self.addon else (None, None)
         out["saved"] = last and {"changes": last["changes"], "files": last["files"]}
         if s and b and b.get("sel"):
             out["sel"] = json.loads(to_py(s.E.Describe(b["sel"])))
@@ -171,14 +195,14 @@ class App:
         if not plan or not plan.ready or plan.addon != self.addon or plan.doc != self.doc:
             raise ValueError("The window has changed since these changes were checked. Press Save again.")
         history = self.session.history
-        self.doc, files = plan.write(chosen, DATA)
+        self.doc, files = plan.write(chosen, store())
         self.after_save(history)
         self.stop_plan()
         return files
 
     def undo_save(self):
         history = self.session.history if self.session else []
-        self.doc = saver.undo_save(DATA, self.addon, ADDONS, self.doc)
+        self.doc = saver.undo_save(store(), self.addon, ADDONS, self.doc)
         self.after_save(history)
 
     def after_save(self, history):
@@ -233,9 +257,10 @@ class App:
         if self.loading:
             return {"gen": self.gen, "loading": self.loading}
         cmds, slashes = s.commands() if s else ([], [])
-        return {"gen": self.gen, "opened": self.opened, "addon": self.addon, "look": self.look, "fonts": self.fonts(), "edits": self.edit_state(), "error": self.error, "with": dict(windows.choices(ADDONS, self.addon), chosen=self.extras.get(self.addon, []), dim=self.dim), "commands": cmds, "slashes": slashes,
+        return {"gen": self.gen, "opened": self.opened, "addon": self.addon, "look": self.look, "fonts": self.fonts(), "edits": self.edit_state(), "error": self.error, "with": dict(windows.choices(ADDONS, self.addon, ASSETS.game), chosen=self.extras.get(self.addon, []), dim=self.dim), "commands": cmds, "slashes": slashes,
                 "screen": [768 * CFG["screen"][0] / CFG["screen"][1], 768], "physical": CFG["screen"],
-                "addons": sorted((d for d in os.listdir(ADDONS) if os.path.isfile(os.path.join(ADDONS, d, d + ".toc"))), key=str.lower)}
+                "addons": settings.addon_names(ADDONS, ASSETS.game), "version": CFG["version"],
+                "versions": [{k: v[k] for k in ("id", "label", "ready")} for v in CFG["versions"]]}
 
     def fonts(self):
         out = {}
@@ -330,8 +355,8 @@ class Handler(BaseHTTPRequestHandler):
                 plan = APP.plan
                 return self.send(plan.state() if plan else {"error": "Nothing is being saved."})
             if u.path == "/settings":
-                found = settings.detect(q.get("game"))
-                return self.send({"found": found, "now": None if q.get("game") else settings.load()})
+                now = None if q.get("game") else settings.load(CFG and CFG["version"])
+                return self.send({"found": settings.detect(q.get("game"), now and now["version"]), "now": now})
             name = "index.html" if u.path == "/" else unquote(u.path[1:])
             if re.fullmatch(r"[\w.-]+", name) and os.path.isfile(os.path.join(HERE, "web", name)):
                 with open(os.path.join(HERE, "web", name), "rb") as f:
@@ -361,16 +386,20 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/tick":
                 return self.send(APP.tick(body))
             if path == "/settings":
-                error = settings.save(body)
+                version = CFG and CFG["version"]
+                error = settings.save({**body, "version": version})
                 if not error:
-                    APP.loading = "Starting..."
-                    threading.Thread(target=APP.start, daemon=True).start()
+                    APP.switch(version)
                 return self.send({"error": error})
             if APP.loading:
                 return self.send("null")
             with APP.lock:
                 s = APP.session
                 if path == "/load":
+                    if body.get("version") and body["version"] != CFG["version"]:
+                        if any(v["ready"] and v["id"] == body["version"] for v in CFG["versions"]):
+                            APP.switch(body["version"])
+                        return self.send(APP.info())
                     if body.get("addon") in APP.info()["addons"] and body["addon"] != APP.addon:
                         APP.save_edits()
                         APP.addon = body["addon"]
@@ -379,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
                         APP.look = body["look"]
                     if isinstance(body.get("with"), list):
                         APP.extras[APP.addon] = [x for x in body["with"] if isinstance(x, str)]
-                    settings.remember(APP.addon, APP.look, APP.extras, APP.dim)
+                    APP.remember()
                     APP.reload()
                     return self.send(APP.info())
                 if not s:
@@ -387,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/dim":
                     APP.set_dim(bool(body["on"]))
                     s.E.Paint()
-                    settings.remember(APP.addon, APP.look, APP.extras, APP.dim)
+                    APP.remember()
                     return self.send({})
                 if path == "/save":
                     try:

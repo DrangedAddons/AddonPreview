@@ -8,18 +8,16 @@ import xml.etree.ElementTree as ET
 
 import lupa.lua51 as lua
 
-from assets import CACHE, DATA, HERE
+from assets import DATA, HERE
 from textlayout import TextLayout
-from windows import WINDOWS
+from windows import windows
 import standin
 
 ENGINE = os.path.join(HERE, "engine")
-BLIZZ = os.path.join(CACHE, "blizz")
 BLIZZ_ADDONS = ["Blizzard_ProjectConstants", "Blizzard_SharedXMLBase", "Blizzard_Colors", "Blizzard_Fonts_Shared", "Blizzard_Menu",
                 "Blizzard_SharedXML", "Blizzard_SharedXMLGame", "Blizzard_FrameXMLBase", "Blizzard_FrameXMLUtil", "Blizzard_AccessibilityTemplates",
                 "Blizzard_UIPanelTemplates", "Blizzard_MoneyFrame", "Blizzard_ItemButton", "Blizzard_AutoComplete", "Blizzard_GameTooltip",
                 "Blizzard_GameMenuEsc", "Blizzard_StaticPopup", "Blizzard_StaticPopup_Game", "Blizzard_ColorPickerFrame"]
-GAME_TYPES = {"mainline", "camelot"}      # "standard" is retail alone: files marked for it don't load in Forever
 
 _xml_cache, _read_cache, _code_cache = {}, {}, {}
 
@@ -32,8 +30,8 @@ def to_py(s):
     return s.encode("latin-1", "replace").decode("utf-8", "replace") if isinstance(s, str) else s
 
 
-def toc_lines(text):
-    """(metadata, files) of a .toc, for this client."""
+def toc_lines(text, game):
+    """(metadata, files) of a .toc, for one version of the game (flavors.Game)."""
     meta, files = {}, []
     for line in text.lstrip("\ufeff").splitlines():
         line = line.strip()
@@ -46,28 +44,27 @@ def toc_lines(text):
         ok = True
         for kind, value in re.findall(r"\[(\w+)\s+([^\]]*)\]", line):
             types = set(re.split(r"[,\s]+", value.lower().strip()))
-            if kind == "AllowLoadGameType" and not types & GAME_TYPES:
+            if kind == "AllowLoadGameType" and not types & game.types:
                 ok = False
-            elif kind == "ExcludeLoadGameType" and types & GAME_TYPES:
+            elif kind == "ExcludeLoadGameType" and types & game.types:
                 ok = False
             elif kind == "AllowLoad" and "glue" in types:
                 ok = False
             elif kind == "AllowLoadTextLocale" and "enus" not in types:
                 ok = False
         name = re.sub(r"\s*\[(?!Family\]|Game\]|TextLocale\]).*?\]", "", line).strip()
-        name = name.replace("[Family]", "Mainline").replace("[Game]", "Camelot").replace("[TextLocale]", "enUS")
+        name = game.fill(name)
         if ok:
             files.append(name.replace("\\", "/"))
     return meta, files
 
 
-def read_toc(folder, name):
-    for s in ("_Camelot", "", "_Mainline"):
-        p = os.path.join(folder, name, name + s + ".toc")
-        if os.path.isfile(p):
-            with open(p, "rb") as f:
-                return f.read().decode("latin-1")
-    return None
+def read_toc(folder, name, game):
+    p = game.toc(folder, name)
+    if not p:
+        return None
+    with open(p, "rb") as f:
+        return f.read().decode("latin-1")
 
 
 def dependencies(toc, optional=False):
@@ -95,7 +92,8 @@ def deep_py(v):
 
 class Session:
     def __init__(self, assets, config, addon, look, overrides=None, extras=()):
-        self.windows = [x[1:] for x in extras if x[:1] == "@" and x[1:] in WINDOWS]       # the game's own, by the names in windows.py
+        self.known_windows = windows(assets.game)
+        self.windows = [x[1:] for x in extras if x[:1] == "@" and x[1:] in self.known_windows]       # the game's own, by the names in windows.py
         self.group = next((int(x[7:]) for x in extras if re.match(r"@group:\d+$", x)), 0)       # stand-in players around you
         self.extras = [x for x in extras if x[:1] != "@"]
         self.parents = []           # every addon loaded before this one
@@ -124,7 +122,7 @@ class Session:
 
     def _path(self, path):
         parts = path.replace("\\", "/").split("/")
-        root = BLIZZ if len(parts) > 2 and (parts[2].startswith("Blizzard_") or parts[2] == "middleclass") else self.assets.flavor
+        root = self.assets.blizz if len(parts) > 2 and (parts[2].startswith("Blizzard_") or parts[2] == "middleclass") else self.assets.flavor
         full = os.path.normpath(os.path.join(root, *parts))
         return full if full.lower().startswith(os.path.normpath(root).lower()) else None
 
@@ -153,7 +151,9 @@ class Session:
         hit = _xml_cache.get(path)
         if not hit or hit[0] is not raw:
             try:
-                root = ET.fromstring(raw.encode("latin-1"))
+                # The client doesn't mind an attribute whose xsi: was never declared.
+                src = raw if "xmlns:xsi" in raw else re.sub(r"\sxsi:\w+\s*=\s*(\"[^\"]*\"|'[^']*')", "", raw)
+                root = ET.fromstring(src.encode("latin-1"))
             except ET.ParseError as e:
                 self._log("error", "%s: %s" % (path, e))
                 return None
@@ -229,7 +229,7 @@ class Session:
 
     def _world(self):
         """What engine/standin.lua asks: items to list, prices, maps and what groups form for."""
-        ix, known = self.assets.index, standin.known_globals(BLIZZ, CACHE)
+        ix, known = self.assets.index, standin.known_globals(self.assets.blizz, self.assets.cache, self.assets.game)
         if not hasattr(self.assets, "items_for_sale"):
             self.assets.items_for_sale = standin.Items(self.assets)
         items, maps = self.assets.items_for_sale, ix["maps"]
@@ -263,8 +263,12 @@ class Session:
         def at(top, x, y):
             hits = [(r[1] - r[0], m) for m in maps if maps[m]["parent"] == top for r in [rect(m, top)] if r and r[0] <= x <= r[1] and r[2] <= y <= r[3]]
             return min(hits)[1] if hits else None
+
+        def world(m, x, y):
+            b = maps.get(m, {}).get("box")
+            return (b[4], b[2] - y * (b[2] - b[0]), b[3] - x * (b[3] - b[1])) if b else None
         size = lambda m: (maps[m]["box"][3] - maps[m]["box"][1], maps[m]["box"][2] - maps[m]["box"][0]) if maps.get(m, {}).get("box") else None
-        return {"known": lambda n: known["functions"].get(n), "definer": lambda kind, n: known[kind].get(n), "price": items.price, "finditems": find, "activities": activities,
+        return {"known": lambda n: known["functions"].get(n), "definer": lambda kind, n: known[kind].get(n), "names": lambda kind: lua_of(known[kind]), "mapworld": world, "price": items.price, "finditems": find, "activities": activities,
                 "itemclass": lambda c: to_lua(ix["classes"][c]) if c in ix["classes"] else None,
                 "itemsubclass": lambda c, s: to_lua(ix["subclasses"][c, s]) if (c, s) in ix["subclasses"] else None,
                 "map": lambda i: lua_of({k: v for k, v in maps[i].items() if k != "box"}) if i in maps else None, "mapsize": size,
@@ -299,7 +303,7 @@ class Session:
         w, h = self.config["screen"]
         E.screenH, E.screenW = 768, 768 * w / h
         E.pixels = h / 768      # screen pixels per virtual unit
-        docs = os.path.join(BLIZZ, "Interface", "AddOns", "Blizzard_APIDocumentationGenerated")
+        docs = os.path.join(self.assets.blizz, "Interface", "AddOns", "Blizzard_APIDocumentationGenerated")
         E.Seal(E.LoadDocs(rt.table_from(["Interface/AddOns/Blizzard_APIDocumentationGenerated/" + f for f in sorted(os.listdir(docs)) if f.endswith(".lua")])))
         for k, v in self.assets.index["strings"].items():
             g[to_lua(k)] = to_lua(v)
@@ -344,8 +348,10 @@ class Session:
             E.inWindows = True
             done = {a.lower() for a in BLIZZ_ADDONS}
             for w in self.windows:
-                for a in WINDOWS[w]["addons"]:
+                for a in self.known_windows[w]["addons"]:
                     self._load_blizz(a, done)
+                for f in self.known_windows[w].get("files", ()):
+                    (self.E.LoadXML if f.endswith(".xml") else self.E.LoadLua)("Interface/AddOns/" + f, f.split("/")[0], self.rt.table())
             E.inWindows = False      # loaded, and in use
             E.EndBlizzard()
             E.WindowHooks()
@@ -363,14 +369,14 @@ class Session:
         return fn(*args)
 
     def _load_toc(self, base, addon, ns=None):
-        for toc in (base + "/" + addon + s + ".toc" for s in ("_Camelot", "", "_Mainline")):
+        for toc in (base + "/" + addon + s + ".toc" for s in self.assets.game.suffixes):
             raw = self._read(toc)
             if raw is not None:
                 break
         else:
             self._log("missing", "addon " + addon)
             return None
-        meta, files = toc_lines(raw)
+        meta, files = toc_lines(raw, self.assets.game)
         ns = ns or self.rt.table()
         for f in files:
             path = os.path.normpath(base + "/" + f).replace("\\", "/")
@@ -383,7 +389,7 @@ class Session:
             return
         done.add(name.lower())
         base = "Interface/AddOns/" + name
-        raw = next(filter(None, (self._read(base + "/" + name + s + ".toc") for s in ("_Camelot", "", "_Mainline"))), None)
+        raw = next(filter(None, (self._read(base + "/" + name + s + ".toc") for s in self.assets.game.suffixes)), None)
         if raw is None:
             return
         for d in dependencies(raw):
@@ -400,13 +406,13 @@ class Session:
             if name.lower() in done or name.startswith("Blizzard_"):
                 return
             done.add(name.lower())
-            toc = read_toc(folder, name)
+            toc = read_toc(folder, name, self.assets.game)
             if toc is None:
                 self._log("missing", "addon " + name)
                 return
             for d in dependencies(toc):
                 load(d)
-            meta = toc_lines(toc)[0]
+            meta = toc_lines(toc, self.assets.game)[0]
             self.E.P["addons"][len(self.E.P["addons"]) + 1] = self.rt.table_from({
                 "name": name, "title": meta.get("title", name), "notes": meta.get("notes", ""), "loaded": True, "meta": self.rt.table_from(meta)})
             saved = self.rt.table()
@@ -416,19 +422,18 @@ class Session:
                 g[k] = saved[k]
             self.parents.append(name)
             self.E.FireEvent("ADDON_LOADED", name)
-        for d in dependencies(read_toc(folder, self.addon) or "") + self.extras:
+        for d in dependencies(read_toc(folder, self.addon, self.assets.game) or "") + self.extras:
             load(d)
 
     def _profile(self):
         rt, cfg = self.rt, self.config
         T = rt.table_from
-        with open(os.path.join(self.assets.flavor, "Interface", "AddOns", self.addon, self.addon + ".toc"), "rb") as f:
-            self.meta = toc_lines(f.read().decode("latin-1"))[0]
-        version = self.assets.index["key"][1][0].split("|") if self.assets.index["key"][1] else []
-        ver = next((v for v in version if re.match(r"\d+\.\d+\.\d+\.\d+$", v)), "1.60.1.0").rsplit(".", 1)
+        game = self.assets.game
+        self.meta = toc_lines(read_toc(os.path.join(self.assets.flavor, "Interface", "AddOns"), self.addon, game) or "", game)[0]
+        ver = game.version.rsplit(".", 1)
         me = T({"name": self.addon, "title": self.meta.get("title", self.addon), "notes": self.meta.get("notes", ""), "loaded": True, "meta": T(self.meta)})
         return T({"player": T({k: to_lua(v) if isinstance(v, str) else v for k, v in cfg["player"].items()}), "screen": T(cfg["screen"]),
-                  "version": ver[0], "build": ver[1], "interface": 16001, "cvars": T({"uiScale": str(cfg["ui_scale"]), "useUiScale": "1", "miniWorldMap": "1"}),
+                  "version": ver[0], "build": ver[1], "interface": game.interface, "expansion": game.expansion, "classic": game.family == "Classic", "maxLevel": game.max_level, "cvars": T({"uiScale": str(cfg["ui_scale"]), "useUiScale": "1", "miniWorldMap": "1"}),
                   "items": T({}), "equipped": T({}), "bags": T({}), "bank": T({}), "spells": T({}), "group": min(self.group, 40), "addons": T([me]), "load": T([])})
 
     def _saved(self, names, env, addon=None):
@@ -501,7 +506,7 @@ class Session:
                 add(s, s)
         for s in [s for s in listed if s in parent][:3]:
             add(s, s)
-        return [[WINDOWS[w]["label"], "/window " + w] for w in self.windows] + out, listed
+        return [[self.known_windows[w]["label"], "/window " + w] for w in self.windows] + out, listed
 
     def tick(self, dt, events=()):
         E = self.E

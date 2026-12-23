@@ -34,6 +34,9 @@ function E.OpenWindow(name)
 end
 E.windows.AuctionHouse = { frame = "AuctionHouseFrame", addon = "Blizzard_AuctionHouseUI", talk = "Auctioneer", event = "AUCTION_HOUSE_SHOW",
     shown = function(f) if f.SendBrowseQuery then f:SendBrowseQuery("", 0, 0, {}) end end }
+if PROFILE.classic then      -- the window before the one retail has now
+    E.windows.AuctionHouse = { frame = "AuctionFrame", addon = "Blizzard_AuctionUI", event = "AUCTION_HOUSE_SHOW", shown = function() QueryAuctionItems("", 0, 0, 0) end }
+end
 E.windows.Mail = { frame = "MailFrame", addon = "Blizzard_MailFrame", talk = "MailInfo", event = "MAIL_SHOW", shown = function() CheckInbox() end }
 E.windows.GroupFinder = { frame = "LFGParentFrame", addon = "Blizzard_GroupFinder_VanillaStyle",
     shown = function() LFGParentFrameTab2_OnClick(); LFGBrowseFrame.CategoryDropdown:SetValue(285); LFGBrowse_DoSearch() end }

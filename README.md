@@ -1,11 +1,12 @@
 # Addon Preview
 
-See and adjust World of Warcraft: Forever addon windows without starting the game.
+See and adjust World of Warcraft addon windows without starting the game. Made for WoW: Forever, and it opens Retail, Classic, Classic Era and Anniversary addons too.
 
 It runs the addon's own code with the game's own art and fonts, read from your install, and draws the windows in an app. Buttons, tooltips, menus, scrolling and typing work.
 
 ## Using it
 
+- Pick the game version and the addon at the top left. The versions come from your World of Warcraft folder.
 - **Use** mode: hover, click, drag, scroll and type as in the game.
 - **Edit** mode (F2): click a piece to select it, drag it to move it, or drag a handle to resize it. Arrow keys nudge by 1, with Shift by 10. Esc selects the piece around it, and a double-click picks the text inside a button.
 - **Show with**: adds the game's Auction House, Mail, Group Finder or World Map, other addons, and a party or raid around you. Addons yours requires are always there.
@@ -27,6 +28,7 @@ The old files are kept, and **Undo last save** puts them back. Your saved settin
 
 ## What it can't show
 
+- Some addons for versions other than Forever. Those have been tried less, and big ones such as Questie, WeakAuras and Plater still report errors.
 - Item stats, spell text and quests: that data comes from the game's servers. Auctions, letters, groups and players are made up.
 - EllesmereUI's raid frames, which the game hands out one per player.
 - 3D models and some portraits.
@@ -39,6 +41,7 @@ The old files are kept, and **Undo last save** puts them back. Your saved settin
 
 Needs the .NET 10 SDK, and Python 3.13 with `lupa` and `Pillow`. The result is one `AddonPreview.exe` that installs itself.
 
+- `flavors.py`: the versions of the game and how they differ
 - `windows.py`, `standin.py`: the game's windows it can open, and made-up items, prices and players
 - `engine/`: the frame engine, templates, drawing and input, editing, and the game's functions
 - `host.py`, `server.py`, `settings.py`, `web/`: runs the addon and serves the page

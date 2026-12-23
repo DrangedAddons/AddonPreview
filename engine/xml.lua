@@ -3,6 +3,8 @@
 local HOST, E = HOST, ENGINE
 local ipairs, pairs, type, tonumber = ipairs, pairs, type, tonumber
 local templates, intrinsics = E.templates, E.intrinsics
+-- Like the client, a template is found whatever its capitals: Blizzard's own files mix WoWClassicScrollBar and WowClassicScrollBar.
+local anyCase = {}
 
 local function Bool(v) return v == "true" or v == "1" end
 local function Num(v) return tonumber(v) end
@@ -55,8 +57,8 @@ local function Scripts(o, node)
         local name, a, body = k[1], k[2], k[4]
         local fn
         if a["function"] then
-            local path = a["function"]
-            fn = function(...) local f = Global(path); if f then return f(...) end end
+            local path = a["function"]       -- "" is how a file switches an inherited script off
+            fn = path == "" and function() end or function(...) local f = Global(path); if f then return f(...) end end
         elseif a.method then
             local m = a.method
             fn = function(self, ...) local f = self[m]; if f then return f(self, ...) end end
@@ -230,7 +232,7 @@ end
 function handlers.ButtonText(o, k)
     local fs = Region(o, k, "FontString", "ARTWORK")
     o:SetFontString(fs)
-    if k[2].text then fs:SetText(Text(k[2].text)) end
+    if k[2].text and fs:GetFont() then fs:SetText(Text(k[2].text)) end
 end
 function handlers.ThumbTexture(o, k) o:SetThumbTexture(Region(o, k, "Texture", "OVERLAY")) end
 function handlers.BarTexture(o, k) o:SetStatusBarTexture(Region(o, k, "Texture", "ARTWORK")) end
@@ -491,8 +493,8 @@ function E.LoadXML(path, addon, ns)
                 end
             elseif tag == "ScopedModifier" then Walk(k)
             elseif tag == "Font" or tag == "FontFamily" then MakeFont(k)
-            elseif a.intrinsic == "true" then templates[a.name] = k; intrinsics[a.name] = k
-            elseif a.virtual == "true" then templates[a.name] = k
+            elseif a.intrinsic == "true" then templates[a.name] = k; anyCase[a.name:lower()] = k; intrinsics[a.name] = k
+            elseif a.virtual == "true" then templates[a.name] = k; anyCase[a.name:lower()] = k
             elseif E.lazy then
                 if a.name then E.lazy[a.name] = { k, path } end      -- a Blizzard window: made if something asks for it
             elseif tag ~= "KeyValues" then
@@ -566,7 +568,11 @@ function E.Fetch(kind, name)
     E.tracing, E.muted, E.lazy, E.xmlPath = tracing, muted, lazy, file
     return true
 end
-setmetatable(templates, { __index = function(t, k) if type(k) == "string" and E.Fetch("template", k) then return rawget(t, k) end end })
+setmetatable(templates, { __index = function(t, k)
+    if type(k) ~= "string" then return nil end
+    if anyCase[k:lower()] then return anyCase[k:lower()] end
+    if E.Fetch("template", k) then return rawget(t, k) end
+end })
 
 -- Makes one of Blizzard's own windows by name.
 function E.Summon(name)

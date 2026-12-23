@@ -42,9 +42,30 @@ function E.Error(err)
 end
 function geterrorhandler() return errorHandler or E.Error end
 function seterrorhandler(fn) errorHandler = fn end
+-- Like the client, a script that never ends is stopped, so an addon stuck in a loop can't hang the app.
+local LIMIT, clock, sethook = 15, os.clock, debug.sethook
+local depth, deadline = 0, math.huge
+local function Overdue() if clock() > deadline then error("script ran too long: stopped after " .. LIMIT .. " seconds", 2) end end
+sethook(Overdue, "", 1000000)
+do      -- a coroutine has a hook of its own
+    local create = coroutine.create
+    function coroutine.create(fn) local co = create(fn); sethook(co, Overdue, "", 1000000); return co end
+    function coroutine.wrap(fn)
+        local co = coroutine.create(fn)
+        local function Pass(ok, ...) if not ok then error((...), 0) end return ... end
+        return function(...) return Pass(coroutine.resume(co, ...)) end
+    end
+end
+local function Done(...)
+    depth = depth - 1
+    if depth == 0 then deadline = math.huge end
+    return ...
+end
 local function Call(fn, ...)
     local n, args = select("#", ...), { ... }
-    return xpcall(function() return fn(unpack(args, 1, n)) end, E.Error)
+    if depth == 0 then deadline = clock() + LIMIT end
+    depth = depth + 1
+    return Done(xpcall(function() return fn(unpack(args, 1, n)) end, E.Error))
 end
 E.Call = Call
 
@@ -165,11 +186,14 @@ local function Rect(s)
     end
     local es = EffScale(s)
     local L, R, CX, T, B, CY
-    if s.scrollOf and #s.points == 0 or (s.scrollOf and s.scrollOf.scrollChild == s) then
+    -- What a scroll frame scrolls: its own anchors place it (AceGUI stretches and scrolls it by them), the scroll moves it from there.
+    local sx, sy = 0, 0
+    if s.scrollOf then sx, sy = -(s.scrollOf.hscroll or 0) * es, (s.scrollOf.vscroll or 0) * es end
+    if s.scrollOf and #s.points == 0 then
         local pl, pt = Rect(s.scrollOf)
         s.rv = E.version
         if not pl then return nil end
-        L, T = pl - (s.scrollOf.hscroll or 0) * es, pt + (s.scrollOf.vscroll or 0) * es
+        L, T = pl + sx, pt + sy
     else
         for i = 1, #s.points do
             local p = s.points[i]
@@ -185,6 +209,17 @@ local function Rect(s)
             end
         end
         s.rv = E.version
+        if s.scrollOf then
+            if not (L or R or CX) or not (T or B or CY) then
+                local pl, pt = Rect(s.scrollOf)
+                s.rv = E.version
+                if not pl then return nil end
+                if not (L or R or CX) then L = pl end
+                if not (T or B or CY) then T = pt end
+            end
+            L, R, CX = L and L + sx, R and R + sx, CX and CX + sx
+            T, B, CY = T and T + sy, B and B + sy, CY and CY + sy
+        end
         if not (L or R or CX) or not (T or B or CY) then return nil end
     end
     local w, h = s.w * es, s.h * es
@@ -386,6 +421,7 @@ function Region.SetPoint(o, point, a, b, c, d)
     if type(a) == "number" then
         x, y = a, b
     elseif a ~= nil or b ~= nil then
+        if type(a) == "string" and s.parent and a:lower():sub(1, 7) == "$parent" then a = #a == 7 and s.parent.o or (s.parent.name or "") .. a:sub(8) end
         if a ~= nil then rel = AsState(a, "SetPoint") else rel = nil end
         if type(b) == "string" then
             relPoint, x, y = b:upper(), c, d
@@ -406,7 +442,7 @@ function Region.SetPoint(o, point, a, b, c, d)
 end
 function Region.SetAllPoints(o, rel)
     local s = o[0]
-    local r = rel and AsState(rel, "SetAllPoints") or s.parent
+    local r = rel and rel ~= true and AsState(rel, "SetAllPoints") or s.parent      -- true, as some addons pass, means the parent
     s.points = { { point = "TOPLEFT", rel = r, relPoint = "TOPLEFT", x = 0, y = 0 },
         { point = "BOTTOMRIGHT", rel = r, relPoint = "BOTTOMRIGHT", x = 0, y = 0 } }
     if E.tracing then s.points[1].src = E.Where(3); s.points[2].src = s.points[1].src end
@@ -1289,7 +1325,11 @@ function ScrollFrame.SetScrollChild(o, c)
     Layout()
 end
 function ScrollFrame.GetScrollChild(o) return o[0].scrollChild and o[0].scrollChild.o end
-function ScrollFrame.SetVerticalScroll(o, v) o[0].vscroll = tonumber(v) or 0; Layout(); Fire(o[0], "OnVerticalScroll", v) end
+function ScrollFrame.SetVerticalScroll(o, v)
+    v = tonumber(v) or 0
+    if v == (o[0].vscroll or 0) then return end      -- the script only hears of a change
+    o[0].vscroll = v; Layout(); Fire(o[0], "OnVerticalScroll", v)
+end
 function ScrollFrame.GetVerticalScroll(o) return o[0].vscroll or 0 end
 function ScrollFrame.SetHorizontalScroll(o, v) o[0].hscroll = tonumber(v) or 0; Layout(); Fire(o[0], "OnHorizontalScroll", v) end
 function ScrollFrame.GetHorizontalScroll(o) return o[0].hscroll or 0 end
@@ -1580,6 +1620,7 @@ function E.Seal(docMethods)     -- flatten the classes, and fill in documented m
         return t
     end
     for name, c in pairs(classes) do Flat(c); lower[name:lower()] = name end
+    E.Tooltip = classes.GameTooltip.index
 end
 
 function E.MakeFrame(kind, name, parent)
@@ -1610,7 +1651,11 @@ function CreateFrame(kind, name, parent, template, id)
     local o, s, intrinsic = E.MakeFrame(kind, name, parent)
     if id then s.userID = id end
     E.Begin()
-    if intrinsic then E.Apply(o, E.intrinsics[intrinsic]) end
+    if intrinsic then       -- its own scripts always run, whatever the template sets
+        s.applyingIntrinsic = true
+        E.Apply(o, E.intrinsics[intrinsic])
+        s.applyingIntrinsic = nil
+    end
     if template and template ~= "" then E.Inherit(o, template) end
     E.End(o)
     return o

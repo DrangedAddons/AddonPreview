@@ -4,7 +4,12 @@
 :root{color-scheme:dark;--bg:#1e1f22;--panel:#26282c;--line:#383a40;--text:#d5d7db;--dim:#8b8f98;--hot:#4aa3ff;--sel:#2f4a68}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:12px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
-#app{display:grid;height:100%;grid-template:auto minmax(0,1fr) 5px var(--log,150px)/var(--left,230px) 5px minmax(0,1fr) 5px var(--right,290px)}
+#app{display:grid;height:100%;grid-template:auto auto minmax(0,1fr) 5px var(--log,150px)/var(--left,230px) 5px minmax(0,1fr) 5px var(--right,290px)}
+#menus{grid-column:1/-1;display:flex;padding:2px 4px 0;background:var(--panel)}
+#menus>button{background:none;border-color:transparent;padding:2px 9px}#menus>button:hover,#menus>button[aria-expanded=true]{background:#3e424a}
+#menu{position:absolute;z-index:6;min-width:220px;background:var(--panel);border:1px solid #474a52;border-radius:6px;padding:5px;box-shadow:0 6px 20px #0008}
+#menu button{display:flex;gap:24px;width:100%;background:none;border:0;padding:4px 9px;text-align:left}#menu button:hover:enabled,#menu button:focus{background:var(--sel);outline:0}
+#menu .tick{width:12px;margin-right:-18px}#menu .key{margin-left:auto;color:var(--dim)}#menu hr{border:0;border-top:1px solid var(--line);margin:5px 4px}
 #bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;background:var(--panel);border-bottom:1px solid var(--line)}
 button,select,input{background:#33363c;color:var(--text);border:1px solid #474a52;border-radius:3px;font:inherit;padding:3px 9px}
 button:hover{background:#3e424a}button.on{background:var(--sel);border-color:var(--hot)}
@@ -53,8 +58,9 @@ dialog .item{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 6px;mar
 details{border-top:1px solid var(--line)}summary{padding:6px 8px;color:var(--dim)}
 .acts{display:flex;gap:6px;padding-bottom:6px;font-family:"Segoe UI",sans-serif}.change{padding:2px 0}.sub{padding-left:18px}.link{border:0;background:none;padding:0;color:var(--hot);font:inherit}.link:disabled{background:none;color:var(--dim)}
 </style></head><body><div id="app">
+<div id="menus" role="menubar"></div>
 <div id="bar">
- <select id="addon" title="Addon"></select>
+ <select id="version" title="World of Warcraft version"></select><select id="addon" title="Addon"></select>
  <select id="look" title="Look"><option value="default">Default look</option><option value="eui">EllesmereUI look</option><option value="forever">Forever look</option><option value="blizzard">Blizzard look</option><option value="classic">Classic look</option><option value="none">No EllesmereUI</option></select>
  <button id="with" title="Show your addon together with other addons and the game's windows" aria-haspopup="true" aria-expanded="false">Show with</button><button id="dim" title="Fade everything that isn't part of your addon" hidden>Dim others</button>
  <span class="sep"></span><span id="cmds" style="display:contents"></span><input id="slash" placeholder="/command" list="slashes" aria-label="Slash command"><datalist id="slashes"></datalist>
@@ -72,8 +78,9 @@ details{border-top:1px solid var(--line)}summary{padding:6px 8px;color:var(--dim
 <div class="panel" id="log"><div id="tabs"></div><div id="lines"></div></div>
 </div>
 <div id="withmenu" hidden></div>
+<div id="menu" role="menu" hidden></div>
 <dialog id="settings"><form method="dialog">
- <h1>App settings</h1>
+ <h1>App settings</h1><p id="sversion" class="n"></p>
  <label>Game folder<input name="game_dir" spellcheck="false"></label>
  <label>Account<select name="account"></select></label>
  <label>Character<select name="character"></select></label>

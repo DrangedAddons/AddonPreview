@@ -11,7 +11,7 @@ PY = sys.base_prefix
 SITE = os.path.join(PY, "Lib", "site-packages")
 SKIP_LIB = {"site-packages", "test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "__pycache__", "pydoc_data", "venv", "sqlite3", "unittest"}
 SKIP_DLL = ("tcl", "tk", "_tk", "sqlite", "_sqlite", "_test", "libcrypto", "libssl", "_ssl", "_hashlib", "_ctypes_test", "py.ico", "pyc.ico", "pyd.ico", "pythonw")
-APP = ["assets.py", "casc.py", "db2.py", "dump_blizz.py", "host.py", "luasource.py", "saver.py", "server.py", "settings.py", "standin.py", "textlayout.py", "windows.py"]
+APP = ["assets.py", "casc.py", "db2.py", "dump_blizz.py", "flavors.py", "host.py", "luasource.py", "saver.py", "server.py", "settings.py", "standin.py", "textlayout.py", "windows.py"]
 
 
 def walk(root, skip=()):

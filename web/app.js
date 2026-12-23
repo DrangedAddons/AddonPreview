@@ -525,6 +525,7 @@ function show(i) {
   info = i; gen = i.gen; GP = i.physical[1] / i.screen[1]; full = true; textures = new Map(); logs = {}; sel = hover = null; treeText = ''; scene = [];
   state = i.edits; shape = '';
   $('fail').style.display = i.error ? 'grid' : 'none'; $('fail').textContent = i.error || '';
+  $('version').replaceChildren(...i.versions.map(v => el('option', { value: v.id, textContent: v.label + (v.ready ? '' : ' (not installed)'), disabled: !v.ready, selected: v.id === i.version })));
   $('addon').replaceChildren(...i.addons.map(a => el('option', { value: a, textContent: a, selected: a === i.addon }))); $('look').value = i.look;
   $('cmds').replaceChildren(...i.commands.map(([n, c]) => el('button', { textContent: n, title: c, onclick: () => run(c) })));
   $('slashes').replaceChildren(...i.slashes.map(s => el('option', { value: s })));
@@ -534,8 +535,8 @@ function show(i) {
   if (opened) events.push(['slash', opened]); else if (i.commands[0]) run(i.commands[0][1]);
   paintLogs(); props(); paintState();
 }
-const load = b => { if (b.addon || b.with) { opened = ''; shut.clear(); } $('status').textContent = 'Loading...'; return post('/load', b).then(show); };
-$('addon').onchange = e => load({ addon: e.target.value }); $('look').onchange = e => load({ look: e.target.value }); $('reload').onclick = () => load({});
+const load = b => { if (b.addon || b.with || b.version) { opened = ''; shut.clear(); } $('status').textContent = 'Loading...'; return post('/load', b).then(show); };
+$('version').onchange = e => load({ version: e.target.value }); $('addon').onchange = e => load({ addon: e.target.value }); $('look').onchange = e => load({ look: e.target.value }); $('reload').onclick = () => load({});
 $('slash').onkeydown = e => { if (e.key === 'Enter' && e.target.value) run(e.target.value.startsWith('/') ? e.target.value : '/' + e.target.value); };
 // What the addon is shown with. Changing it loads the addon again.
 function withMenu() {
@@ -591,7 +592,8 @@ async function settings(first, game) {
   const cls = () => { const a = found.accounts.find(a => a.name === f.account.value), c = a && a.classes[f.character.value]; if (c) f.class.value = c; };
   f.account.onchange = () => { chars(); cls(); }; f.character.onchange = cls; chars(); if (!p.class) cls();
   if (!game) { const s = n.screen || found.screen; f.w.value = s[0]; f.h.value = s[1]; f.scale.value = n.ui_scale || found.ui_scale; }
-  $('serror').textContent = found.game_dir ? '' : 'World of Warcraft: Forever wasn\u2019t found. Paste the folder it\u2019s installed in.';
+  $('serror').textContent = found.game_dir ? '' : 'World of Warcraft wasn\u2019t found. Paste the folder it\u2019s installed in.';
+  $('sversion').textContent = found.version ? 'Account, character and class are for ' + found.version + '.' : '';
   $('scancel').style.display = first ? 'none' : ''; $('settings').dataset.first = first ? '1' : '';
   if (!$('settings').open) $('settings').showModal();
 }
@@ -657,3 +659,41 @@ window.shot = async (name, z = 1, w = 2100, h = 1100) => {
 const app = window.chrome && window.chrome.webview;
 window.appUpdate = (text, busy) => { const b = $('update'); b.hidden = !text; b.textContent = text; b.disabled = !!busy; };      // called by the app
 $('update').onclick = () => app && app.postMessage('update');
+
+// ---------------------------------------------------------------- the menu bar
+// An item is [label, action, shortcut, enabled, ticked]; null is a line. Built each time a menu opens, so it shows the current state.
+// The app itself answers what is sent with tell().
+const tell = what => () => app && app.postMessage(what), press = id => () => $(id).click();
+const MENUS = {
+  File: () => [['Save changes...', save, 'Ctrl+S', state.changes.length], ['Reload addon', press('reload'), '', info], null, ['App settings...', press('gear')], null, ['Exit', tell('exit'), 'Alt+F4', app]],
+  Edit: () => [['Undo', press('undo'), 'Ctrl+Z', state.undo], ['Redo', press('redo'), 'Ctrl+Y', state.redo], ['Undo all changes', () => edit({ op: 'clear' }), '', state.changes.length], null, ['Edit mode', () => mode(!editing), 'F2', true, editing]],
+  View: () => [['Fit', press('fit'), '', info], ['1:1', press('z1'), '', info], ['2x', press('z2'), '', info], null, ['Show with...', press('with'), '', info], ['Dim others', press('dim'), '', !$('dim').hidden, info && info.with.dim],
+    ['Without your changes', press('orig'), '', state.changes.length, state.original]],
+  Help: () => [['Check for updates...', tell('check'), '', app], ["What's new", tell('releases'), '', app], ['Addon Preview on GitHub', tell('github'), '', app], null, ['About Addon Preview', tell('about'), '', app]],
+};
+let openMenu = null;
+function showMenu(name, focus) {
+  const m = $('menu'); openMenu = name; m.hidden = !name;
+  for (const b of $('menus').children) b.setAttribute('aria-expanded', b.textContent === name);
+  if (!name) return;
+  openWith(false);
+  m.replaceChildren(...MENUS[name]().map(i => i ? el('button', { role: 'menuitem', disabled: i.length > 3 && !i[3], onclick: () => { showMenu(null); canvas.focus(); i[1](); } },
+    el('span', { className: 'tick', textContent: i[4] ? '\u2713' : '' }), el('span', { textContent: i[0] }), el('span', { className: 'key', textContent: i[2] || '' })) : el('hr')));
+  const b = [...$('menus').children].find(b => b.textContent === name), r = b.getBoundingClientRect();
+  m.style.left = r.left + 'px'; m.style.top = r.bottom + 2 + 'px';
+  if (focus) (m.querySelector('button:enabled') || b).focus();
+}
+$('menus').replaceChildren(...Object.keys(MENUS).map(n => el('button', { role: 'menuitem', textContent: n, ariaHasPopup: 'menu', ariaExpanded: 'false',
+  onclick: e => showMenu(openMenu === n ? null : n, !e.detail), onpointerenter: () => { if (openMenu && openMenu !== n) showMenu(n); } })));
+addEventListener('pointerdown', e => { if (openMenu && !$('menu').contains(e.target) && !$('menus').contains(e.target)) showMenu(null); }, true);
+addEventListener('blur', () => showMenu(null));
+addEventListener('keydown', e => {
+  if (!openMenu) return;
+  const names = Object.keys(MENUS), items = [...$('menu').querySelectorAll('button:enabled')], at = items.indexOf(document.activeElement);
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key], move = { ArrowUp: at < 0 ? -1 : at - 1, ArrowDown: at + 1 }[e.key];
+  if (step) showMenu(names[(names.indexOf(openMenu) + step + names.length) % names.length], true);
+  else if (move !== undefined) { if (items.length) items[(move + items.length) % items.length].focus(); }
+  else if (e.key === 'Escape') { const b = [...$('menus').children][names.indexOf(openMenu)]; showMenu(null); b.focus(); }
+  else { if (e.key !== 'Enter' && e.key !== ' ') showMenu(null); return; }
+  e.preventDefault(); e.stopPropagation();
+}, true);

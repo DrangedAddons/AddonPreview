@@ -113,7 +113,8 @@ function canaccesssecrets() return true end
 function secretwrap(...) return ... end
 function scrubsecretvalues(...) return ... end
 function mapvalues(fn, ...) local t = { ... }; for i = 1, select("#", ...) do t[i] = fn(t[i]) end return unpack(t, 1, select("#", ...)) end
-function debugstack() return debug.traceback("", 2) end
+local traceback = debug.traceback       -- addons use the name debug for their own things
+function debugstack() return traceback("", 2) end
 function debuglocals() return "" end
 function debugprofilestop() return E.now * 1000 end
 function debugprofilestart() end
@@ -318,6 +319,29 @@ function E.LoadDocs(files)
 end
 
 -- Game state ------------------------------------------------------------
+-- The client's own constants. Only the ones whose numbers addons rely on are the real values;
+-- the rest just need to differ from each other.
+do
+    for i, n in ipairs(HOST.names("const")) do _G[n] = i end
+    for i, n in ipairs({ "CLASSIC", "BURNING_CRUSADE", "WRATH_OF_THE_LICH_KING", "CATACLYSM", "MISTS_OF_PANDARIA", "WARLORDS_OF_DRAENOR", "LEGION",
+        "BATTLE_FOR_AZEROTH", "SHADOWLANDS", "DRAGONFLIGHT", "WAR_WITHIN", "MIDNIGHT" }) do _G["LE_EXPANSION_" .. n] = i - 1 end
+    LE_EXPANSION_LEVEL_CURRENT, LE_EXPANSION_LEVEL_PREVIOUS = PROFILE.expansion, math.max(0, PROFILE.expansion - 1)
+    for i, n in ipairs({ "POOR", "COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "ARTIFACT", "HEIRLOOM", "WOW_TOKEN" }) do
+        if _G["LE_ITEM_QUALITY_" .. n] then _G["LE_ITEM_QUALITY_" .. n] = i - 1 end
+    end
+    NUM_LE_ITEM_QUALITYS, NUM_LE_BAG_FILTER_FLAGS, NUM_LE_LFG_CATEGORYS = 9, 6, 7
+    function GetPlayerTradeMoney() return 0 end
+    GetTargetTradeMoney = GetPlayerTradeMoney
+    function UIParent_ManageFramePositions() end
+    function IsMacClient() return false end
+    function FillLocalizedClassList(t)
+        for k, n in pairs({ WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter", ROGUE = "Rogue", PRIEST = "Priest", DEATHKNIGHT = "Death Knight", SHAMAN = "Shaman",
+            MAGE = "Mage", WARLOCK = "Warlock", MONK = "Monk", DRUID = "Druid", DEMONHUNTER = "Demon Hunter", EVOKER = "Evoker" }) do t[k] = n end
+        return t
+    end
+    function IsLinuxClient() return false end
+    function IsWindowsClient() return true end
+end
 function E.GameState()
     local pl = P.player
     C_Timer = { After = function(s, fn) After(s, fn) end, NewTimer = function(s, fn) return Ticker(s, fn, 1) end, NewTicker = Ticker }
@@ -432,9 +456,9 @@ function E.GameState()
     function GetBuildInfo() return P.version, P.build, "", P.interface, "", "", P.interface end
     function IsLoggedIn() return E.loggedIn or false end
     function GetGameTime() return tonumber(os.date("%H")), tonumber(os.date("%M")) end
-    function GetExpansionLevel() return 0 end
-    function GetMaxLevelForPlayerExpansion() return 60 end
-    function GetMaxPlayerLevel() return 60 end
+    function GetExpansionLevel() return P.expansion end
+    function GetMaxLevelForPlayerExpansion() return P.maxLevel end
+    function GetMaxPlayerLevel() return P.maxLevel end
 
     local CLASSES = { { "WARRIOR", "Warrior", "c69b6d" }, { "PALADIN", "Paladin", "f48cba" }, { "HUNTER", "Hunter", "aad372" }, { "ROGUE", "Rogue", "fff468" },
         { "PRIEST", "Priest", "ffffff" }, { "DEATHKNIGHT", "Death Knight", "c41e3a" }, { "SHAMAN", "Shaman", "0070dd" }, { "MAGE", "Mage", "3fc7eb" },
@@ -693,6 +717,7 @@ function E.GameState()
     Settings.RegisterCanvasLayoutSubcategory = function(_, panel, name) return Settings.RegisterCanvasLayoutCategory(panel, name) end
     Settings.RegisterVerticalLayoutCategory = function(name) return Settings.RegisterCanvasLayoutCategory(CreateFrame("Frame"), name) end
     Settings.RegisterAddOnCategory = function() end
+    Settings.GetCategory = function(id) return cats[id] end
     Settings.OpenToCategory = function(id) HOST.log("chat", "[options page] " .. tostring(id)) end
 end
 

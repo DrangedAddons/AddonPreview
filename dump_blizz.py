@@ -1,17 +1,11 @@
 """Unpacks Blizzard's UI source (the .toc/.lua/.xml files) from the local install into cache/blizz."""
 import os
 import re
-import sys
 
-from casc import Casc, path_hash
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "cache", "blizz")
-GAME = r"D:\Games\World of Warcraft"
-FAMILY, FLAVOR = "Mainline", "Camelot"
+from casc import path_hash
 
 
-def dump(store, out=OUT):
+def dump(store, out, game):
     def get(path):
         fdid = store.by_hash.get(path_hash(path))
         return store.read(fdid) if fdid else None
@@ -55,12 +49,7 @@ def dump(store, out=OUT):
             line = re.sub(r"\s*\[(?!Family\]|Game\]|TextLocale\]).*?\]", "", line.split("#")[0]).strip()
             if not line:
                 continue
-            line = line.replace("[Family]", FAMILY).replace("[Game]", FLAVOR).replace("[TextLocale]", "enUS")
+            line = game.fill(line)
             fetch(base + "/" + line)
     return len(done) - len(missing), missing
 
-
-if __name__ == "__main__":
-    n, missing = dump(Casc(GAME, "wowf"))
-    print("files", n, "missing", len(missing))
-    print("\n".join(missing[:25]))

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- Pick the version of the game beside the addon list: Forever, Retail, Classic, Classic Era or Anniversary. It lists what's in your World of Warcraft folder, and a version with no game installed is greyed out.
+- Each version uses its own addons, art, items, character and account. Your last addon and your changes are kept for each one.
+- Show with opens the auction house, mail, group finder and map that version has.
+- A menu bar: File, Edit, View and Help.
+- **Help > Check for updates** looks for a new version straight away, shows what's new and offers to install it. The app still checks by itself every hour.
+- **Help > About** shows the version you have.
+- Lists built with AceGUI fill their space and scroll. Attune's steps used to be cut off on the left.
+- Blizzard's plain scroll frame works, along with addons that use it.
+- An addon stuck in a loop is stopped after 15 seconds and reported, where it used to hang the app.
+- The first start, and the first time you open a version, takes less than half as long.
+
 ## 0.3.0
 
 - See your addon together with what it belongs to. Addons it requires load by themselves, so DailyReals shows inside Dungeon Journal.

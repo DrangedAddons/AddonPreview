@@ -4,6 +4,7 @@ import os
 import pickle
 import random
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 # Items in the files that no player ever sees.
 JUNK = re.compile(r"\b(test|deprecated|depricated|old|npc|unused|monster|ph|qa|dnd|nyi|temp|template|placeholder|copy|reuse|dep|gm|zz\w*|xx\w*|debug|dummy|martin\w*|epic|rare|warlord\d*)\b|[\[\]()_#%]|\d{2}|^\W", re.I)
@@ -22,7 +23,7 @@ class Items:
         self.good = []
         for i, (name, q, inv, level) in ix["sparse"].items():
             it = ix["items"].get(i)
-            if (it and it[2] and name and q in (1, 2, 3, 4) and level <= 60 and len(name) < 34 and it[0] in (0, 1, 2, 4, 5, 6, 7, 9)
+            if (it and it[2] and name and q in (1, 2, 3, 4) and level <= assets.game.max_level and len(name) < 34 and it[0] in (0, 1, 2, 4, 5, 6, 7, 9)
                     and not JUNK.search(name) and not JUNK_CASE.search(name) and (it[0] not in (2, 4) or q > 1)):
                 self.good.append((i, name.lower(), q, inv, level, it[0], it[1]))
         self.good.sort()
@@ -52,12 +53,13 @@ class Items:
         return max(5, int(base * rnd.uniform(.5, 2.2)))
 
 
-def known_globals(blizz, cache):
+def known_globals(blizz, cache, game):
     """What Blizzard's own source says the client has: {"functions": {name: how}, "template": {name: file}, "table": {name: file},
     "frame": {name: its type and mixins}, "function": {name: file}}.
+    "const" and "tooltip" are the client's LE_ constants and tooltip functions that Blizzard's files use.
     "client" ones are called but never written there (part of the game program); "ui" ones are in the source."""
     path = os.path.join(cache, "globals.pkl")
-    stamp = os.path.getmtime(os.path.join(cache, "index.pkl"))
+    stamp = (os.path.getmtime(os.path.join(cache, "index.pkl")), 2)
     if os.path.isfile(path):
         with open(path, "rb") as f:
             saved = pickle.load(f)
@@ -65,7 +67,8 @@ def known_globals(blizz, cache):
             return saved[1]
     quoted = re.compile(r'--\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
     called, made, taken, template, table, frames, spaces, where, mixes = set(), set(), set(), {}, {}, {}, {}, {}, {}
-    rank = lambda p: 0 if "/Camelot/" in p else 1 if "/Mainline/" in p else 2
+    consts, tips = set(), set()
+    rank = lambda p: 0 if "/%s/" % game.name in p else 1 if "/%s/" % game.family in p else 2
 
     def note(into, name, path):
         if name not in into or rank(path) < rank(into[name]):
@@ -80,13 +83,23 @@ def known_globals(blizz, cache):
             if t in mixes and t not in seen:
                 out += functions_of(mixes[t], (*seen, t))
         return out + p[0]
+
+    def read(p):
+        with open(p, encoding="utf-8", errors="replace") as h:
+            return h.read()
+    tree = []
     for d, dirs, files in os.walk(blizz):
-        dirs[:] = [x for x in dirs if "APIDocumentation" not in x and x not in ("Cata", "Wrath", "Mists", "TBC", "Classic", "Vanilla")]
+        dirs[:] = [x for x in dirs if "APIDocumentation" not in x and x not in game.others]
+        tree.append((d, files))
+    # Windows scans each new file the first time it's opened, so they're read many at a time.
+    paths = [os.path.join(d, f) for d, files in tree for f in files if f.endswith((".lua", ".xml"))]
+    with ThreadPoolExecutor(16) as pool:
+        texts = dict(zip(paths, pool.map(read, paths)))
+    for d, files in tree:
         for f in files:
             if not f.endswith((".lua", ".xml")):
                 continue
-            with open(os.path.join(d, f), encoding="utf-8", errors="replace") as h:
-                s = h.read()
+            s = texts[os.path.join(d, f)]
             path_in = os.path.relpath(os.path.join(d, f), blizz).replace("\\", "/")
             if f.endswith(".xml"):
                 taken.update(re.findall(r'name="(\w+)"', s))
@@ -98,6 +111,8 @@ def known_globals(blizz, cache):
                         frames.setdefault(m[2], (m[1], parts(tag)))
                 s = " ".join(re.findall(r"<On\w+[^>]*>(.*?)</On", s, re.S))
             s = quoted.sub('""', s)
+            consts.update(re.findall(r"\bLE_[A-Z0-9_]+\b", s))
+            tips.update(re.findall(r"\bGameTooltip:(Set\w+)\s*\(", s))
             for n in re.findall(r"(?m)^([A-Z]\w+)[ \t]*=[ \t]*(?:\{|Create)", s):
                 note(table, n, path_in)
             for c, n in re.findall(r"\b(C_\w+)\.(\w+)\s*\(", s):
@@ -112,7 +127,7 @@ def known_globals(blizz, cache):
             called.update(re.findall(r"(?<![\w.:])([A-Z]\w*)\s*\(", s))
     out = {n: "client" for n in called - made - taken if "_" not in n}
     out.update({n: "ui" for n in made})
-    out = {"functions": out, "template": template, "table": table, "frame": {n: "%s %s" % (k, " ".join(functions_of(p))) for n, (k, p) in frames.items()}, "function": where, "space": {c: " ".join(sorted(v)) for c, v in spaces.items()}}
+    out = {"functions": out, "template": template, "table": table, "frame": {n: "%s %s" % (k, " ".join(functions_of(p))) for n, (k, p) in frames.items()}, "function": where, "const": sorted(consts - taken), "tooltip": sorted(tips), "space": {c: " ".join(sorted(v)) for c, v in spaces.items()}}
     with open(path, "wb") as f:
         pickle.dump((stamp, out), f)
     return out

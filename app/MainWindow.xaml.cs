@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -20,7 +21,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _updates = new() { Interval = TimeSpan.FromSeconds(20) };
     Engine? _engine;
     AppRelease? _update;
-    bool _closing;
+    bool _closing, _updating;
 
     public MainWindow()
     {
@@ -63,9 +64,11 @@ public partial class MainWindow : Window
                 Web.Focus();
                 ShowUpdate();
             };
-            Web.CoreWebView2.WebMessageReceived += async (_, e) =>
+            // Dialogs must not open inside the web view's own event, so each request runs after it.
+            Web.CoreWebView2.WebMessageReceived += (_, e) =>
             {
-                if (e.TryGetWebMessageAsString() == "update") await InstallUpdateAsync();
+                var what = e.TryGetWebMessageAsString();
+                Dispatcher.BeginInvoke(() => _ = HandleAsync(what));
             };
             Web.CoreWebView2.Navigate(engine.Url);
             if (AppUpdater.CanSelfUpdate) _updates.Start();
@@ -90,12 +93,72 @@ public partial class MainWindow : Window
 
     async Task CheckForUpdateAsync()
     {
+        if (_updating) return;
         try
         {
             _update = await AppUpdater.CheckAsync(includeBeta: AppUpdater.IsBeta) ?? _update;
+            if (_updating || _closing) return;
             ShowUpdate();
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException) { } // offline: try again in an hour
+    }
+
+    /// <summary>What the page's buttons and menus ask of the app.</summary>
+    async Task HandleAsync(string what)
+    {
+        switch (what)
+        {
+            case "update": await InstallUpdateAsync(); break;
+            case "check": await AskForUpdateAsync(); break;
+            case "releases": OpenPage(AppInfo.RepoUrl + "/releases"); break;
+            case "github": OpenPage(AppInfo.RepoUrl); break;
+            case "exit": Close(); break;
+            case "about":
+                DarkDialog.Show(this, AppInfo.Name, $"Version {AppUpdater.CurrentVersion}\n\nShows World of Warcraft addon windows outside the game, and lets you adjust them.\n\n{AppInfo.RepoUrl}", showLogo: true);
+                break;
+        }
+    }
+
+    static void OpenPage(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Win32Exception ex) { AppInfo.Log("open page: " + ex.Message); } // no default browser
+    }
+
+    /// <summary>Help > Check for updates: unlike the hourly check, this always says what it found.</summary>
+    async Task AskForUpdateAsync()
+    {
+        if (_updating) return;
+        _updating = true;
+        try
+        {
+            ShowUpdate("Checking for updates...", busy: true);
+            _update = await AppUpdater.CheckAsync(includeBeta: AppUpdater.IsBeta);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            if (!_closing) DarkDialog.Show(this, "Couldn't check for updates", ex.Message);
+            return;
+        }
+        finally
+        {
+            _updating = false;
+            if (!_closing) ShowUpdate();
+        }
+        if (_closing) return;
+        if (_update is not { } release)
+            DarkDialog.Show(this, $"{AppInfo.Name} is up to date", $"You have version {AppUpdater.CurrentVersion}.");
+        else if (!AppUpdater.CanSelfUpdate)
+            DarkDialog.Show(this, $"Version {release.Version} is available", "This is a development build, so it can't update itself.");
+        else if (DarkDialog.Show(this, $"Version {release.Version} is available", $"You have {AppUpdater.CurrentVersion}.\n\n{Shorten(release.Notes)}", "Update and restart", "Later"))
+            await InstallUpdateAsync();
+    }
+
+    /// <summary>Release notes as plain text, short enough for a dialog.</summary>
+    static string Shorten(string notes)
+    {
+        var lines = notes.Replace("**", "").Replace("\r", "").Trim().Split('\n');
+        return string.Join("\n", lines.Take(12)) + (lines.Length > 12 ? "\n..." : "");
     }
 
     void ShowUpdate(string? text = null, bool busy = false)
@@ -106,7 +169,8 @@ public partial class MainWindow : Window
 
     async Task InstallUpdateAsync()
     {
-        if (_update is not { } release) return;
+        if (_updating || _update is not { } release) return;
+        _updating = true;
         try
         {
             ShowUpdate("Downloading...", busy: true);
@@ -116,6 +180,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppInfo.Log("update: " + ex);
+            _updating = false;
             ShowUpdate();
             DarkDialog.Show(this, "The update didn't install", ex.Message);
         }
